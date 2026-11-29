@@ -2,7 +2,7 @@ import pytest
 
 from app.context.examples import ESTIMATION_EXAMPLES
 from app.routers import estimations
-from app.services.llm_service import GenerationOptions, LLMServiceError
+from app.services.llm_service import GenerationOptions, LLMServiceError, build_system_prompt
 
 URL = "/api/v1/estimate"
 EXAMPLE = ESTIMATION_EXAMPLES[0]
@@ -117,3 +117,18 @@ def test_a_provider_failure_is_a_502_problem(client, monkeypatch):
 
 def test_only_accepts_post(client):
     assert client.get(URL).status_code == 405
+
+
+def test_context_shows_the_default_system_prompt_and_its_examples(client):
+    response = client.get("/api/v1/context")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["provider"], body["model"]) == ("openai", "gpt-4o-mini")
+    assert body["system_prompt"] == build_system_prompt()
+    assert [example["estimation"] for example in body["examples"]] == [
+        example["estimation"] for example in ESTIMATION_EXAMPLES[:3]
+    ]
+    assert body["examples"][0]["total_hours"] == 175
+    assert body["examples"][0]["total_cost_eur"] == 8850
+    assert all(example["estimation"] in body["system_prompt"] for example in body["examples"])

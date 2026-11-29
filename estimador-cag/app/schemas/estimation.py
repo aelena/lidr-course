@@ -73,6 +73,25 @@ class StreamEstimationRequest(EstimationRequest):
     )
 
 
+class ContextExample(BaseModel):
+    title: str
+    meeting_summary: str
+    estimation: str = Field(description="The past estimation as it is written in the prompt.")
+    total_hours: int
+    total_cost_eur: int
+
+
+class PromptContext(BaseModel):
+    """What every call sends to the model before the conversation."""
+
+    provider: str
+    model: str
+    system_prompt: str = Field(description="The whole system prompt, examples included.")
+    examples: list[ContextExample] = Field(
+        description="The past estimations injected into the system prompt."
+    )
+
+
 class EstimationValidation(BaseModel):
     is_valid: bool
     task_count: int

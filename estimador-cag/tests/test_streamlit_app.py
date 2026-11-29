@@ -1,15 +1,22 @@
-"""Drives the chat interface with Streamlit's AppTest; the LLM is replaced by a double."""
+"""Drives the chat interface with Streamlit's AppTest, end to end through the API.
+
+The interface talks HTTP to the real FastAPI app (in process, through its test
+client); only the LLM service behind the API is replaced by a double.
+"""
 
 from pathlib import Path
 
+import httpx
 import pytest
-import streamlit as st
+from fastapi.testclient import TestClient
 from streamlit.testing.v1 import AppTest
 
-from app.config import get_settings
 from app.context.examples import ESTIMATION_EXAMPLES
+from app.main import app as api
+from app.routers import estimations
 from app.services import llm_service
 from app.services.llm_service import LLMServiceError
+from ui import api_client
 
 APP = Path(__file__).parent.parent / "streamlit_app.py"
 BASIC = ESTIMATION_EXAMPLES[0]["estimation"]
@@ -33,22 +40,30 @@ class FakeStream:
         self.result = None
 
     def __iter__(self):
+        yield BASIC[:60]
         if self.error:
             raise self.error
-        yield from (BASIC[:60], BASIC[60:])
+        yield BASIC[60:]
         self.result = RESULT
+
+
+@pytest.fixture(autouse=True)
+def api_in_process(monkeypatch):
+    """Point the interface at the FastAPI app instead of a server on the network."""
+    monkeypatch.delenv("ESTIMATOR_API_BASE_URL", raising=False)
+    monkeypatch.setattr(api_client, "http_client", lambda base_url: TestClient(api))
 
 
 @pytest.fixture
 def conversations(monkeypatch):
-    """The conversations the app sends to the service, one per call."""
+    """The conversations that reach the LLM service behind the API, one per call."""
     sent = []
 
     def fake_stream_estimation(messages, opts=None):
         sent.append(list(messages))
         return FakeStream()
 
-    monkeypatch.setattr(llm_service, "stream_estimation", fake_stream_estimation)
+    monkeypatch.setattr(estimations, "stream_estimation", fake_stream_estimation)
     return sent
 
 
@@ -95,7 +110,7 @@ def test_the_conversation_stays_on_screen_and_travels_with_each_question(app, co
 
 def test_a_provider_failure_is_shown_and_not_stored(app, monkeypatch):
     monkeypatch.setattr(
-        llm_service,
+        estimations,
         "stream_estimation",
         lambda messages, opts=None: FakeStream(LLMServiceError("OpenAI request failed")),
     )
@@ -105,6 +120,68 @@ def test_a_provider_failure_is_shown_and_not_stored(app, monkeypatch):
     assert not app.exception
     assert "OpenAI request failed" in app.error[0].value
     assert app.session_state["messages"] == []
+
+
+# --- the API is the only way to the model ------------------------------------
+
+
+def test_the_interface_imports_nothing_from_the_service():
+    source = APP.read_text(encoding="utf-8") + Path(api_client.__file__).read_text(encoding="utf-8")
+
+    assert "from app" not in source and "import app" not in source
+    assert "openai" not in source.lower().replace("openai request", "")
+
+
+def test_when_the_api_is_down_the_page_says_how_to_start_it(monkeypatch):
+    def refuse(request):
+        raise httpx.ConnectError("connection refused")
+
+    monkeypatch.setattr(
+        api_client,
+        "http_client",
+        lambda base_url: httpx.Client(base_url=base_url, transport=httpx.MockTransport(refuse)),
+    )
+
+    app = AppTest.from_file(str(APP), default_timeout=10).run()
+
+    assert not app.exception
+    assert "No se pudo conectar con la API en http://127.0.0.1:8000" in app.error[0].value
+    assert "uvicorn" in app.error[0].value
+    assert len(app.chat_input) == 0
+    assert app.button[0].label == "Reintentar"
+
+
+def test_the_api_address_comes_from_the_environment(monkeypatch):
+    asked = []
+    monkeypatch.setenv("ESTIMATOR_API_BASE_URL", "http://estimador.test:9000")
+    monkeypatch.setattr(
+        api_client, "http_client", lambda base_url: asked.append(base_url) or TestClient(api)
+    )
+
+    AppTest.from_file(str(APP), default_timeout=10).run()
+
+    assert asked == ["http://estimador.test:9000"]
+
+
+def test_the_api_address_can_come_from_streamlit_secrets(monkeypatch, tmp_path):
+    asked = []
+    monkeypatch.chdir(tmp_path)  # no .env here
+    monkeypatch.setattr(
+        api_client, "http_client", lambda base_url: asked.append(base_url) or TestClient(api)
+    )
+    app = AppTest.from_file(str(APP), default_timeout=10)
+    app.secrets["ESTIMATOR_API_BASE_URL"] = "http://from-secrets.test"
+
+    app.run()
+
+    assert asked == ["http://from-secrets.test"]
+
+
+def test_an_invalid_request_shows_the_problem_the_api_reports():
+    stream = api_client.EstimationStream(TestClient(api), "   ", history=[])
+
+    with pytest.raises(api_client.ApiError, match="The request is not valid: /transcription"):
+        list(stream)
 
 
 # --- sidebar ---------------------------------------------------------------
@@ -159,37 +236,3 @@ def test_a_new_conversation_clears_the_chat_and_the_metrics(app, conversations):
     assert len(app.chat_message) == 0
     assert _metrics(app) == {}
     assert app.session_state["messages"] == []
-
-
-# --- API key ---------------------------------------------------------------
-
-
-@pytest.fixture
-def no_api_key(monkeypatch, tmp_path):
-    """No key in the environment and no .env in the working directory."""
-    monkeypatch.delenv("OPENAI_API_KEY")
-    monkeypatch.chdir(tmp_path)
-    get_settings.cache_clear()
-    st.cache_resource.clear()
-    yield
-    get_settings.cache_clear()
-    st.cache_resource.clear()
-
-
-def test_the_api_key_can_come_from_streamlit_secrets(no_api_key):
-    app = AppTest.from_file(str(APP), default_timeout=10)
-    app.secrets["OPENAI_API_KEY"] = "key-from-secrets"
-
-    app.run()
-
-    assert not app.exception
-    assert not app.error
-    assert get_settings().llm_api_key.get_secret_value() == "key-from-secrets"
-
-
-def test_without_an_api_key_the_app_explains_what_is_missing(no_api_key):
-    app = AppTest.from_file(str(APP), default_timeout=10).run()
-
-    assert not app.exception
-    assert "OPENAI_API_KEY is required" in app.error[0].value
-    assert len(app.chat_input) == 0

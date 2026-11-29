@@ -4,10 +4,13 @@ import structlog
 from fastapi import APIRouter, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
+from app.config import get_settings
+from app.context.examples import render_estimation, select_examples, total_cost, total_hours
 from app.problems import PROBLEM_RESPONSES, llm_provider_problem
 from app.schemas.estimation import (
     EstimationRequest,
     EstimationResponse,
+    PromptContext,
     StreamEstimationRequest,
 )
 from app.services.evaluation import evaluate_estimation_structure
@@ -16,6 +19,7 @@ from app.services.llm_service import (
     LLMServiceError,
     generate_estimation,
     stream_estimation,
+    system_prompt_for,
 )
 
 log = structlog.get_logger()
@@ -40,6 +44,31 @@ def _validation(request: EstimationRequest, result: dict) -> dict | None:
         evaluate_estimation_structure(result["estimation"], result["finish_reason"])
         if request.evaluate
         else None
+    )
+
+
+@router.get("/context", response_model=PromptContext)
+def read_prompt_context() -> PromptContext:
+    """Show the system prompt and the past estimations a default request sends.
+
+    Read-only: it lets a client display the CAG context without importing the service.
+    """
+    options, settings = GenerationOptions(), get_settings()
+    examples = select_examples(options.num_examples) if options.use_examples else []
+    return PromptContext(
+        provider=settings.llm_provider,
+        model=options.model or settings.llm_model,
+        system_prompt=system_prompt_for(options),
+        examples=[
+            {
+                "title": example["title"],
+                "meeting_summary": example["meeting_summary"],
+                "estimation": render_estimation(example),
+                "total_hours": total_hours(example),
+                "total_cost_eur": total_cost(example),
+            }
+            for example in examples
+        ],
     )
 
 

@@ -4,13 +4,13 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/aelena/lidr-course/tests.yml?style=flat&logo=github&label=tests)](https://github.com/aelena/lidr-course/actions/workflows/tests.yml) [![Version](https://img.shields.io/badge/version-0.1.0-blue?style=flat)](https://github.com/aelena/lidr-course/blob/estimador-cag/estimador-cag/pyproject.toml) [![Python](https://img.shields.io/badge/python-3.14+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/fastapi-0.165+-009688?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![Tested with pytest](https://img.shields.io/badge/tested%20with-pytest-0A9EDC?style=flat&logo=pytest&logoColor=white)](https://docs.pytest.org/)
 <!-- badges-end -->
 
-Servicio que genera estimaciones de proyectos de software a partir de la transcripción de una reunión con el cliente. Se usa desde una API HTTP o desde una interfaz de chat en el navegador.
+Servicio que genera estimaciones de proyectos de software a partir de la transcripción de una reunión con el cliente. Es una API HTTP con una interfaz de chat en el navegador que la consume.
 
 Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empresa viajan en el prompt de cada llamada al LLM, y el modelo las toma como referencia para calibrar tareas, horas, equipo y duración. No hay base de datos vectorial ni paso de recuperación.
 
 ## Características
 
-- Interfaz de chat en Streamlit: se pega la transcripción, la estimación aparece en streaming según la escribe el modelo y se puede seguir preguntando sobre ella.
+- Interfaz de chat en Streamlit, cliente HTTP de la API: se pega la transcripción, la estimación aparece en streaming según la escribe el modelo y se puede seguir preguntando sobre ella.
 - Panel lateral de solo lectura con el system prompt, las estimaciones de ejemplo inyectadas y las métricas de la última llamada.
 - Endpoint `POST /api/v1/estimate` que recibe una transcripción y devuelve la estimación en markdown.
 - Proveedor configurable: OpenAI o Anthropic, elegido con `LLM_PROVIDER`.
@@ -153,42 +153,50 @@ cp .env.example .env
 | `LLM_MODEL` | Modelo a utilizar | `gpt-4o-mini` |
 | `APP_ENV` | Entorno de ejecución | `development` |
 | `LOG_LEVEL` | Nivel de logging (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) | `DEBUG` |
+| `ESTIMATOR_API_BASE_URL` | Dirección de la API. Solo la usa la interfaz de chat | `http://127.0.0.1:8000` |
 
 La aplicación no arranca si falta la clave del proveedor seleccionado. Si cambias a Anthropic, cambia también `LLM_MODEL` (por ejemplo, `claude-haiku-4-5`).
 
 `.env` está en `.gitignore`: las claves no se versionan.
 
-### Secretos de Streamlit
+### Dónde vive la clave
 
-La interfaz de chat acepta además las mismas variables desde [los secretos de Streamlit](https://docs.streamlit.io/develop/concepts/connections/secrets-management), que es donde se configuran al desplegar en Streamlit Community Cloud. En local, crea `.streamlit/secrets.toml`:
-
-```toml
-OPENAI_API_KEY = "sk-..."
-LLM_PROVIDER = "openai"
-LLM_MODEL = "gpt-4o-mini"
-```
-
-El orden de preferencia es: variables de entorno, secretos de Streamlit, `.env`. La clave no aparece en el código en ningún caso, y `.streamlit/secrets.toml` también está en `.gitignore`. Si falta la clave del proveedor elegido, la interfaz lo indica en pantalla en lugar del chat.
-
-La API HTTP no lee los secretos de Streamlit: solo el entorno y `.env`.
+La API key solo la lee la API, de `.env` o del entorno. La interfaz de chat no tiene clave ni la necesita: lo único que configura es la dirección de la API (`ESTIMATOR_API_BASE_URL`). Así la clave no llega nunca al proceso que atiende al navegador.
 
 ## Uso
 
-Hay dos formas de usar el estimador: la interfaz de chat y la API HTTP. Son procesos independientes; ninguno necesita al otro.
+El estimador son dos procesos: la API, que construye el prompt y llama al LLM, y la interfaz de chat, que es un cliente de la API.
 
-### Interfaz de chat
+```mermaid
+flowchart LR
+    B["Navegador"] --> S["<b>Interfaz de chat</b><br/>streamlit_app.py · ui/api_client.py<br/><i>sin API key, no llama al LLM</i>"]
+    S -- "HTTP · SSE<br/>POST /api/v1/estimate/stream<br/>GET /api/v1/context" --> A["<b>API</b><br/>FastAPI · app/<br/><i>prompt CAG, API key, validación</i>"]
+    C["curl · Swagger · otros clientes"] --> A
+    A --> L["OpenAI / Anthropic"]
+```
+
+Todo lo que llega al modelo pasa por la API. Así, lo que la API añada (reintentos, cambio de proveedor, cache, control de coste) vale para cualquier cliente, incluido el chat.
+
+Arranca primero la API y después, en otra terminal, la interfaz:
 
 ```bash
+uv run uvicorn app.main:app --reload
 uv run streamlit run streamlit_app.py
 ```
 
-Se abre en `http://localhost:8501`. Pega la transcripción de la reunión en el cuadro de texto inferior y pulsa Enter (Mayús+Enter añade un salto de línea).
+La API queda en `http://127.0.0.1:8000` (documentación en `/docs`) y el chat en `http://localhost:8501`.
 
-La conversación se guarda en `st.session_state`, así que permanece en pantalla mientras dure la sesión del navegador, y cada pregunta viaja al modelo junto con los turnos anteriores: después de una estimación puedes pedir cambios ("¿y sin la app móvil?") sin volver a pegar la transcripción. Recargar la página empieza una conversación nueva.
+### Interfaz de chat
 
-La respuesta se muestra en streaming: `st.write_stream` pinta cada fragmento en cuanto el proveedor lo envía, sin esperar a la estimación completa. Con `gpt-4o-mini` el primer fragmento llega en uno o dos segundos y una estimación entera tarda entre siete y diez.
+Pega la transcripción de la reunión en el cuadro de texto inferior y pulsa Enter (Mayús+Enter añade un salto de línea).
 
-La interfaz llama a `stream_estimation`, del mismo servicio que usa la API, con las opciones por defecto: mismo mensaje de sistema, mismos ejemplos y mismo modelo (`LLM_MODEL`). Si el proveedor falla, el error se muestra en el chat y ese turno no se guarda.
+La conversación se guarda en `st.session_state`, así que permanece en pantalla mientras dure la sesión del navegador, y cada pregunta viaja a la API junto con los turnos anteriores (`history`): después de una estimación puedes pedir cambios ("¿y sin la app móvil?") sin volver a pegar la transcripción. Recargar la página empieza una conversación nueva.
+
+La respuesta se muestra en streaming: la interfaz lee los eventos de `POST /api/v1/estimate/stream` y `st.write_stream` pinta cada fragmento en cuanto llega. Con `gpt-4o-mini` el primer fragmento tarda uno o dos segundos y una estimación entera entre seis y diez.
+
+La interfaz no importa nada de `app/`: solo conoce la API por HTTP (`ui/api_client.py`). Si la API no está arrancada, la página lo dice y ofrece reintentar. Si la API devuelve un problema (una petición inválida, un fallo del proveedor), se muestra su título y su detalle en el chat y ese turno no se guarda.
+
+La dirección de la API se lee de `ESTIMATOR_API_BASE_URL`: variable de entorno o `.env`, después los [secretos de Streamlit](https://docs.streamlit.io/develop/concepts/connections/secrets-management), y por defecto `http://127.0.0.1:8000`.
 
 #### Panel lateral
 
@@ -196,26 +204,16 @@ La barra lateral (se pliega con la flecha de su esquina) muestra, sin permitir e
 
 | Sección | Contenido |
 |---|---|
-| Última llamada | Modelo y proveedor, tokens de entrada, tokens de salida, tiempo de respuesta total y tiempo hasta el primer token. Se actualiza al terminar cada respuesta |
-| System prompt | El mensaje de sistema completo que se envía en cada llamada, tal como lo construye `build_system_prompt()` |
-| Contexto estático inyectado | Las estimaciones de `app/context/examples.json` que viajan dentro del system prompt (3 por defecto), cada una con el resumen de su reunión |
+| Última llamada | Modelo y proveedor, tokens de entrada, tokens de salida, tiempo de respuesta total y tiempo hasta el primer token. Llegan en el evento `done` del stream y se actualizan al terminar cada respuesta |
+| System prompt | El mensaje de sistema completo que la API envía en cada llamada. Lo informa `GET /api/v1/context` |
+| Contexto estático inyectado | Las estimaciones anteriores que viajan dentro del system prompt (3 por defecto), cada una con el resumen de su reunión, sus horas y su coste |
 
 Los tokens de entrada crecen con cada turno, porque la conversación entera vuelve a enviarse; el system prompt, en cambio, es idéntico en todas las llamadas. "Nueva conversación" vacía el chat y las métricas.
 
-### API HTTP
-
-Arranca el servidor:
+### Generar una estimación con la API
 
 ```bash
-uv run uvicorn app.main:app --reload
-```
-
-La API queda en `http://localhost:8000` y la documentación en `http://localhost:8000/docs`.
-
-### Generar una estimación
-
-```bash
-curl -X POST http://localhost:8000/api/v1/estimate \
+curl -X POST http://127.0.0.1:8000/api/v1/estimate \
   -H "Content-Type: application/json" \
   -d '{"transcription": "El cliente necesita una landing page con formulario de contacto y un blog. El plazo ideal es de 4 semanas."}'
 ```
@@ -288,6 +286,7 @@ En Windows, Git Bash y PowerShell pueden enviar los acentos en una codificación
 |---|---|---|
 | `POST` | `/api/v1/estimate` | Genera una estimación a partir de una transcripción |
 | `POST` | `/api/v1/estimate/stream` | Genera la estimación en streaming (Server-Sent Events) |
+| `GET` | `/api/v1/context` | System prompt y estimaciones de ejemplo que envía una petición por defecto (solo lectura) |
 | `GET` | `/health` | Estado del servicio, entorno, proveedor y modelo |
 | `GET` | `/docs` | Documentación Swagger |
 | `GET` | `/redoc` | Documentación ReDoc |
@@ -353,7 +352,7 @@ Además de las opciones de `/estimate`, el cuerpo admite `history`: los turnos a
 
 En Windows, usa `127.0.0.1` en lugar de `localhost` en los clientes: `localhost` prueba antes IPv6, donde uvicorn no escucha, y cada conexión tarda unos dos segundos más.
 
-La interfaz de chat no pasa por este endpoint: llama directamente a la función que hay debajo, `stream_estimation`, en `app/services/llm_service.py`:
+La interfaz de chat consume este endpoint. Por debajo, el endpoint llama a `stream_estimation`, en `app/services/llm_service.py`, que también se puede usar directamente desde Python:
 
 ```python
 from app.services.llm_service import stream_estimation
@@ -388,7 +387,9 @@ estimador-cag/
 ├── docs/sesiones/            # Enunciado y criterios de aceptación de cada sesión
 ├── tests/
 ├── .env.example
-├── streamlit_app.py         # Interfaz de chat (Streamlit)
+├── ui/
+│   └── api_client.py        # Cliente HTTP de la API (SSE y Problem Details)
+├── streamlit_app.py         # Interfaz de chat (Streamlit), cliente de la API
 └── pyproject.toml
 ```
 
@@ -410,7 +411,7 @@ El proyecto crece sesión a sesión. [docs/sesiones](docs/sesiones/README.md) gu
 uv run pytest
 ```
 
-Los tests no llaman al LLM: sustituyen el servicio por un doble, así que no necesitan API key ni consumen tokens. La interfaz de chat se prueba con `AppTest`, de Streamlit, sin abrir un navegador.
+Los tests no llaman al LLM: sustituyen el servicio por un doble, así que no necesitan API key ni consumen tokens. La interfaz de chat se prueba con `AppTest`, de Streamlit, sin abrir un navegador ni un servidor: habla por HTTP con la aplicación FastAPI en el mismo proceso, así que esos tests recorren interfaz, cliente, endpoint y formato SSE.
 
 Hay además un test de evaluación que sí llama al proveedor configurado en `.env`. Solo se ejecuta si se pide:
 
