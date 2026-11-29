@@ -123,7 +123,19 @@ def test_a_provider_failure_becomes_an_error_event(client, monkeypatch):
     response = client.post(URL, json={"transcription": "Una reunión"})
 
     assert response.status_code == 200
-    assert _events(response) == [("token", "## Estim"), ("error", {"detail": "provider down"})]
+    assert _events(response) == [
+        ("token", "## Estim"),
+        (
+            "error",
+            {
+                "type": "urn:estimador-cag:problem:llm-provider-error",
+                "title": "The LLM provider could not generate the estimation",
+                "status": 502,
+                "detail": "provider down",
+                "instance": URL,
+            },
+        ),
+    ]
 
 
 @pytest.mark.parametrize(

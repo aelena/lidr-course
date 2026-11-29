@@ -96,7 +96,7 @@ def test_rejects_invalid_requests(client, generated, body):
     assert generated == {}
 
 
-def test_maps_service_failure_to_500(client, monkeypatch):
+def test_a_provider_failure_is_a_502_problem(client, monkeypatch):
     async def failing_generate(transcription, options):
         raise LLMServiceError("provider down")
 
@@ -104,8 +104,15 @@ def test_maps_service_failure_to_500(client, monkeypatch):
 
     response = client.post(URL, json={"transcription": "Una reunión"})
 
-    assert response.status_code == 500
-    assert response.json() == {"detail": "provider down"}
+    assert response.status_code == 502
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json() == {
+        "type": "urn:estimador-cag:problem:llm-provider-error",
+        "title": "The LLM provider could not generate the estimation",
+        "status": 502,
+        "detail": "provider down",
+        "instance": URL,
+    }
 
 
 def test_only_accepts_post(client):

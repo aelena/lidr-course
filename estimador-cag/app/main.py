@@ -4,6 +4,7 @@ import structlog
 from fastapi import FastAPI
 
 from app.config import configure_logging, get_settings
+from app.problems import install_problem_handlers
 from app.routers import estimations
 
 
@@ -31,6 +32,7 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan,
 )
+install_problem_handlers(app)
 app.include_router(estimations.router)
 
 

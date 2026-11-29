@@ -23,7 +23,7 @@ Estados: ✅ cumplido · ⏳ pendiente · 🎓 aplazado a la clase en vivo.
 | ID | Criterio | Estado | Evidencia |
 |---|---|---|---|
 | A1 | La API ofrece la estimación en streaming por Server-Sent Events (`POST /api/v1/estimate/stream`) | ✅ | `tests/test_estimate_stream.py`; probado por HTTP contra OpenAI |
-| A2 | Los errores de la API siguen Problem Details (RFC 9457, `application/problem+json`) | ⏳ | |
+| A2 | Los errores de la API siguen Problem Details (RFC 9457, `application/problem+json`) | ✅ | `tests/test_problems.py` |
 | A3 | La interfaz de chat pasa por la API en cada llamada; no llama al LLM ni importa el servicio | ⏳ | |
 | A4 | Los ejemplos de contexto llevan costes a tarifas del mercado español y el validador los comprueba | ✅ | `test_raw_examples_are_priced_at_the_rates_the_prompt_gives` |
 

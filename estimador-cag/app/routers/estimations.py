@@ -1,9 +1,10 @@
 from collections.abc import Iterator
 
 import structlog
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
+from app.problems import PROBLEM_RESPONSES, llm_provider_problem
 from app.schemas.estimation import (
     EstimationRequest,
     EstimationResponse,
@@ -19,7 +20,7 @@ from app.services.llm_service import (
 
 log = structlog.get_logger()
 
-router = APIRouter(prefix="/api/v1", tags=["estimations"])
+router = APIRouter(prefix="/api/v1", tags=["estimations"], responses=PROBLEM_RESPONSES)
 
 
 def _options(request: EstimationRequest) -> GenerationOptions:
@@ -44,18 +45,18 @@ def _validation(request: EstimationRequest, result: dict) -> dict | None:
 
 @router.post("/estimate", response_model=EstimationResponse)
 async def create_estimation(request: EstimationRequest) -> EstimationResponse:
-    """Receive a meeting transcription and return a software project estimation."""
-    try:
-        result = await generate_estimation(request.transcription, _options(request))
-    except LLMServiceError as exc:
-        log.error("estimation_endpoint_error", error=str(exc))
-        raise HTTPException(status_code=500, detail=str(exc))
+    """Receive a meeting transcription and return a software project estimation.
 
+    A provider failure is not caught here: it becomes a 502 problem response.
+    """
+    result = await generate_estimation(request.transcription, _options(request))
     return EstimationResponse(**result, validation=_validation(request, result))
 
 
 @router.post("/estimate/stream", response_class=EventSourceResponse)
-def stream_estimation_events(request: StreamEstimationRequest) -> Iterator[ServerSentEvent]:
+def stream_estimation_events(
+    request: StreamEstimationRequest, http_request: Request
+) -> Iterator[ServerSentEvent]:
     """Stream a software project estimation as Server-Sent Events.
 
     The data of every event is JSON:
@@ -63,8 +64,8 @@ def stream_estimation_events(request: StreamEstimationRequest) -> Iterator[Serve
     - `token`: a string with the next piece of the estimation.
     - `done`: the fields of the `/estimate` response except `estimation`, plus
       `first_token_ms`. It is the last event of a successful stream.
-    - `error`: `{"detail": "..."}` when the provider fails. The HTTP status is
-      already 200 by then, so this event is how a failure is reported.
+    - `error`: a problem object (RFC 9457) when the provider fails. The HTTP
+      status is already 200 by then, so this event is how a failure is reported.
     """
     conversation = [
         *(turn.model_dump() for turn in request.history),
@@ -76,7 +77,7 @@ def stream_estimation_events(request: StreamEstimationRequest) -> Iterator[Serve
             yield ServerSentEvent(event="token", data=delta)
     except LLMServiceError as exc:
         log.error("estimation_stream_error", error=str(exc))
-        yield ServerSentEvent(event="error", data={"detail": str(exc)})
+        yield ServerSentEvent(event="error", data=llm_provider_problem(exc, http_request.url.path))
         return
 
     result = stream.result

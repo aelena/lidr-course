@@ -18,6 +18,7 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 - Validación opcional de cada estimación: estructura, sumas de horas y costes, y respuestas cortadas.
 - Endpoint `POST /api/v1/estimate/stream`, que envía la estimación por Server-Sent Events según la escribe el modelo.
 - Ejemplos de contexto en JSON (`app/context/examples.json`), fáciles de ampliar sin tocar código.
+- Errores en formato Problem Details (RFC 9457), iguales en todos los endpoints.
 - Configuración validada al arrancar con `pydantic-settings`.
 - Documentación interactiva (Swagger) en `/docs`.
 
@@ -291,7 +292,33 @@ En Windows, Git Bash y PowerShell pueden enviar los acentos en una codificación
 | `GET` | `/docs` | Documentación Swagger |
 | `GET` | `/redoc` | Documentación ReDoc |
 
-Un cuerpo inválido (por ejemplo, una transcripción vacía) devuelve `422`. Un fallo del proveedor de LLM devuelve `500` con el detalle. Una respuesta cortada por `max_tokens` devuelve `200` con `finish_reason` distinto de `stop`.
+Una respuesta cortada por `max_tokens` devuelve `200` con `finish_reason` distinto de `stop`.
+
+### Errores
+
+Todos los errores de la API siguen [Problem Details (RFC 9457)](https://www.rfc-editor.org/rfc/rfc9457): el cuerpo es `application/problem+json` y siempre tiene la misma forma, venga el error de la validación, del proveedor de LLM o de un fallo interno.
+
+```json
+{
+  "type": "urn:estimador-cag:problem:validation-error",
+  "title": "The request is not valid",
+  "status": 422,
+  "detail": "1 field(s) failed validation.",
+  "instance": "/api/v1/estimate",
+  "errors": [
+    { "pointer": "/transcription", "detail": "String should have at least 1 character" }
+  ]
+}
+```
+
+| Estado | `type` | Cuándo |
+|---|---|---|
+| `422` | `urn:estimador-cag:problem:validation-error` | El cuerpo no es válido. `errors` lleva una entrada por campo, con un puntero JSON al campo (`/history/0/role`) |
+| `502` | `urn:estimador-cag:problem:llm-provider-error` | El proveedor de LLM falla o no devuelve una estimación utilizable. `detail` trae su mensaje |
+| `404`, `405`… | `about:blank` | Errores HTTP genéricos: el título es el del propio estado |
+| `500` | `about:blank` | Fallo inesperado. La causa va al log, no a la respuesta |
+
+`type` identifica la clase de problema y es estable: un cliente puede decidir por él sin interpretar textos. `instance` es la ruta de la petición que falló.
 
 ### Respuesta en streaming
 
@@ -320,7 +347,7 @@ El `data` de cada evento es JSON:
 |---|---|
 | `token` | Una cadena con el siguiente fragmento del texto. Va codificada como JSON para que los saltos de línea no rompan el formato: hay que decodificarla antes de concatenar |
 | `done` | Los campos de la respuesta de `/estimate` salvo `estimation`, más `first_token_ms`. Es el último evento de una respuesta correcta |
-| `error` | `{"detail": "..."}` si el proveedor falla. Para entonces el estado HTTP ya es 200, así que el fallo se comunica con este evento |
+| `error` | Un objeto Problem Details (ver [Errores](#errores)) si el proveedor falla. Para entonces el estado HTTP ya es 200, así que el fallo se comunica con este evento |
 
 Además de las opciones de `/estimate`, el cuerpo admite `history`: los turnos anteriores de la conversación (`{"role": "user" | "assistant", "content": "..."}`, del más antiguo al más reciente), para seguir preguntando sobre una estimación. Un cuerpo inválido devuelve `422` antes de empezar a transmitir.
 
@@ -347,6 +374,7 @@ estimador-cag/
 ├── app/
 │   ├── main.py              # Aplicación FastAPI y endpoint /health
 │   ├── config.py            # Configuración desde .env y logging (structlog)
+│   ├── problems.py          # Respuestas de error en formato Problem Details
 │   ├── routers/
 │   │   └── estimations.py   # Endpoint HTTP
 │   ├── schemas/
