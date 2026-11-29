@@ -1,3 +1,5 @@
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 from app.context.examples import ExampleFormat
@@ -54,6 +56,21 @@ class EstimationRequest(BaseModel):
         if not value.strip():
             raise ValueError("transcription must not be blank")
         return value
+
+
+class ConversationTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1)
+
+
+class StreamEstimationRequest(EstimationRequest):
+    history: list[ConversationTurn] = Field(
+        default_factory=list,
+        description=(
+            "Earlier turns of the conversation, oldest first, so a client can "
+            "follow up on an estimation. Empty for a first transcription."
+        ),
+    )
 
 
 class EstimationValidation(BaseModel):

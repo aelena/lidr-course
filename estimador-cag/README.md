@@ -16,7 +16,7 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 - Proveedor configurable: OpenAI o Anthropic, elegido con `LLM_PROVIDER`.
 - Tres formas de tratar una transcripción con ruido: enviarla tal cual, dar instrucciones de limpieza en el prompt, o extraer antes los requisitos con una primera llamada.
 - Validación opcional de cada estimación: estructura, sumas de horas y costes, y respuestas cortadas.
-- Generación en streaming desde el servicio (`stream_estimation`), con la conversación completa como entrada.
+- Endpoint `POST /api/v1/estimate/stream`, que envía la estimación por Server-Sent Events según la escribe el modelo.
 - Ejemplos de contexto en JSON (`app/context/examples.json`), fáciles de ampliar sin tocar código.
 - Configuración validada al arrancar con `pydantic-settings`.
 - Documentación interactiva (Swagger) en `/docs`.
@@ -286,6 +286,7 @@ En Windows, Git Bash y PowerShell pueden enviar los acentos en una codificación
 | Método | Ruta | Descripción |
 |---|---|---|
 | `POST` | `/api/v1/estimate` | Genera una estimación a partir de una transcripción |
+| `POST` | `/api/v1/estimate/stream` | Genera la estimación en streaming (Server-Sent Events) |
 | `GET` | `/health` | Estado del servicio, entorno, proveedor y modelo |
 | `GET` | `/docs` | Documentación Swagger |
 | `GET` | `/redoc` | Documentación ReDoc |
@@ -294,7 +295,38 @@ Un cuerpo inválido (por ejemplo, una transcripción vacía) devuelve `422`. Un 
 
 ### Respuesta en streaming
 
-El endpoint HTTP responde de una vez. Para mostrar el texto según lo escribe el modelo, `app/services/llm_service.py` ofrece `stream_estimation`:
+`POST /api/v1/estimate` responde de una vez. `POST /api/v1/estimate/stream` acepta el mismo cuerpo y envía el texto según lo escribe el modelo, como [Server-Sent Events](https://developer.mozilla.org/docs/Web/API/Server-sent_events):
+
+```bash
+curl -N -X POST http://127.0.0.1:8000/api/v1/estimate/stream \
+  -H "Content-Type: application/json" \
+  -d '{"transcription": "El cliente necesita una landing page con formulario de contacto y un blog."}'
+```
+
+```text
+event: token
+data: "## Estim"
+
+event: token
+data: "ación: Landing Page\n\n"
+
+event: done
+data: {"model": "gpt-4o-mini", "provider": "openai", "finish_reason": "stop", "total_hours": 130.0, "input_tokens": 1118, "output_tokens": 405, "latency_ms": 4801, "first_token_ms": 791, "extracted_requirements": null, "validation": null}
+```
+
+El `data` de cada evento es JSON:
+
+| Evento | `data` |
+|---|---|
+| `token` | Una cadena con el siguiente fragmento del texto. Va codificada como JSON para que los saltos de línea no rompan el formato: hay que decodificarla antes de concatenar |
+| `done` | Los campos de la respuesta de `/estimate` salvo `estimation`, más `first_token_ms`. Es el último evento de una respuesta correcta |
+| `error` | `{"detail": "..."}` si el proveedor falla. Para entonces el estado HTTP ya es 200, así que el fallo se comunica con este evento |
+
+Además de las opciones de `/estimate`, el cuerpo admite `history`: los turnos anteriores de la conversación (`{"role": "user" | "assistant", "content": "..."}`, del más antiguo al más reciente), para seguir preguntando sobre una estimación. Un cuerpo inválido devuelve `422` antes de empezar a transmitir.
+
+En Windows, usa `127.0.0.1` en lugar de `localhost` en los clientes: `localhost` prueba antes IPv6, donde uvicorn no escucha, y cada conexión tarda unos dos segundos más.
+
+La interfaz de chat no pasa por este endpoint: llama directamente a la función que hay debajo, `stream_estimation`, en `app/services/llm_service.py`:
 
 ```python
 from app.services.llm_service import stream_estimation
