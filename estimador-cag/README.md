@@ -357,6 +357,7 @@ estimador-cag/
 │   └── context/
 │       ├── examples.json    # Estimaciones anteriores (datos)
 │       └── examples.py      # Carga y renderizado de los ejemplos
+├── docs/sesiones/            # Enunciado y criterios de aceptación de cada sesión
 ├── tests/
 ├── .env.example
 ├── streamlit_app.py         # Interfaz de chat (Streamlit)
@@ -370,6 +371,10 @@ estimador-cag/
 Añade una entrada a `app/context/examples.json` con `meeting_summary`, `title`, `tasks`, `team` y `duration`. Cada tarea lleva `name`, `hours` y `rate` (EUR por hora del perfil que la hace). El coste de cada tarea y los totales de horas y de coste no se escriben: se calculan a partir de esos dos datos.
 
 Los ejemplos están en `app/` y no en `tests/` porque son datos de ejecución: la aplicación los inyecta en el prompt en cada llamada. Los tests los reutilizan como datos de prueba, pero no son suyos.
+
+## Sesiones del curso
+
+El proyecto crece sesión a sesión. [docs/sesiones](docs/sesiones/README.md) guarda el enunciado de cada una y los criterios de aceptación de su rama, con la evidencia de cada criterio.
 
 ## Tests
 
