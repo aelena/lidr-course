@@ -33,8 +33,8 @@ Están en la rama de referencia, pero se construyen en la clase del 2026-12-01:
 
 | ID | Criterio | Estado |
 |---|---|---|
-| V1 | Capa sobre el LLM con LiteLLM: reintentos, timeout y cambio a un modelo de respaldo | 🎓 |
-| V2 | Cache de respuestas en Redis, con `cache_hit` en la respuesta | 🎓 |
+| V1 | Capa sobre el LLM con LiteLLM: reintentos, timeout y cambio a un modelo de respaldo. El streaming sigue informando de tokens y `finish_reason` reales en el evento `done` | 🎓 |
+| V2 | Cache de respuestas en Redis, con `cache_hit` en la respuesta. La clave cubre todo lo que se envía al modelo: system prompt, conversación completa, modelo y parámetros de generación | 🎓 |
 | V3 | Coste por llamada (`cost_usd`) | 🎓 |
 
 ## Diferencias conscientes con la referencia
@@ -45,3 +45,7 @@ Están en la rama de referencia, pero se construyen en la clase del 2026-12-01:
 - **Contexto por HTTP.** Para que la interfaz no importe el servicio, la API expone `GET /api/v1/context`; la referencia no lo necesita porque su panel no muestra el prompt.
 - **Errores.** La referencia devuelve `500` con `{"detail": ...}`; aquí son Problem Details y un fallo del proveedor es `502`.
 - **Sin acotar todavía.** La referencia limita la entrada (transcripción de al menos 50 caracteres, topes en `max_tokens` y `num_examples`) e incluye `Dockerfile` y CORS desde la sesión 2. Aquí no están.
+
+## Decisiones para la clase en vivo
+
+- **Clave de cache con el historial (2026-12-01).** La referencia calcula la clave con el system prompt y un único mensaje, porque su chat no envía historial. El nuestro sí: si la clave lo dejara fuera, la misma pregunta de seguimiento en dos conversaciones distintas ("¿y sin el panel de administración?") devolvería la respuesta de la otra. Al pegar una transcripción el historial está vacío, así que en ese caso la clave equivale a system prompt + mensaje y acierta las mismas veces.
