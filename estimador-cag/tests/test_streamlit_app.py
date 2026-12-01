@@ -14,8 +14,8 @@ from streamlit.testing.v1 import AppTest
 from app.context.examples import ESTIMATION_EXAMPLES
 from app.main import app as api
 from app.routers import estimations
-from app.services import llm_service
-from app.services.llm_service import LLMServiceError
+from app.services import budget, llm_service
+from app.services.llm_service import Completion, LLMServiceError
 from ui import api_client
 
 APP = Path(__file__).parent.parent / "streamlit_app.py"
@@ -30,6 +30,7 @@ RESULT = {
     "output_tokens": 90,
     "latency_ms": 4200,
     "first_token_ms": 600,
+    "cost_usd": 0.000174,
     "extracted_requirements": None,
 }
 
@@ -222,6 +223,7 @@ def test_the_sidebar_shows_the_metrics_of_the_last_call(app, conversations):
         "Tokens de salida": "90",
         "Tiempo de respuesta": "4,2 s",
         "Primer token": "0,6 s",
+        "Coste": "0,00017 USD",
     }
     assert any("gpt-4o-mini" in text.value for text in app.sidebar.markdown)
     assert app.session_state["last_call"]["input_tokens"] == 800
@@ -236,3 +238,107 @@ def test_a_new_conversation_clears_the_chat_and_the_metrics(app, conversations):
     assert len(app.chat_message) == 0
     assert _metrics(app) == {}
     assert app.session_state["messages"] == []
+
+
+def test_a_call_to_a_model_without_a_price_shows_no_cost(app, monkeypatch):
+    stream = FakeStream()
+    monkeypatch.setattr(estimations, "stream_estimation", lambda messages, opts=None: stream)
+    monkeypatch.setitem(RESULT, "cost_usd", None)
+
+    _ask(app, "El cliente quiere un inventario")
+
+    assert _metrics(app)["Coste"] == "sin precio"
+
+
+# --- sidebar: the day's spend --------------------------------------------------
+
+
+@pytest.fixture
+def provider(monkeypatch):
+    """Run the real service behind the API, with the provider answering 800 + 90 tokens."""
+
+    def fake_stream(settings, model, system, messages, *, max_tokens, thinking_budget=None):
+        yield BASIC
+        return Completion(BASIC, "stop", 800, 90)
+
+    monkeypatch.setattr(llm_service, "_stream", fake_stream)
+
+
+def _open() -> AppTest:
+    return AppTest.from_file(str(APP), default_timeout=10).run()
+
+
+def _sidebar_text(app: AppTest) -> str:
+    sidebar = app.sidebar
+    elements = [*sidebar.markdown, *sidebar.caption, *sidebar.warning]
+    return "\n".join(element.value for element in elements)
+
+
+def test_the_sidebar_shows_the_spend_of_the_day(app):
+    assert "Gasto de hoy" in [header.value for header in app.sidebar.subheader]
+    assert "**0,0000 USD**" in _sidebar_text(app)
+    assert "Sin presupuesto diario configurado" in _sidebar_text(app)
+
+
+def test_the_sidebar_shows_the_spend_against_the_daily_budget(spending, monkeypatch):
+    monkeypatch.setattr(spending, "daily_budget_usd", 2.0)
+    budget.record_spend(0.25)
+
+    app = _open()
+
+    assert not app.exception
+    assert "**0,2500 USD** de 2,00 USD" in _sidebar_text(app)
+    assert not app.sidebar.warning
+
+
+def test_the_spend_is_updated_when_a_stream_ends(app, provider):
+    _ask(app, "El cliente quiere un inventario")
+
+    assert not app.exception
+    assert _metrics(app)["Coste"] == "0,00017 USD"
+    assert "**0,0002 USD**" in _sidebar_text(app)
+    assert budget.spent_today() == 0.000174
+
+
+def test_a_spent_budget_is_shown_in_the_chat_and_in_the_sidebar(spending, monkeypatch, provider):
+    monkeypatch.setattr(spending, "daily_budget_usd", 1.0)
+    budget.record_spend(1.25)
+    app = _open()
+
+    _ask(app, "El cliente quiere un inventario")
+
+    assert not app.exception
+    assert "The daily budget has been reached" in app.error[0].value
+    assert "Spent 1.2500 USD" in app.error[0].value
+    assert app.session_state["messages"] == []
+    assert "**1,2500 USD** de 1,00 USD" in _sidebar_text(app)
+    assert "la API rechaza las llamadas" in app.sidebar.warning[0].value
+
+
+def test_with_the_warn_action_the_sidebar_says_the_api_keeps_answering(
+    spending, monkeypatch, provider
+):
+    monkeypatch.setattr(spending, "daily_budget_usd", 1.0)
+    monkeypatch.setattr(spending, "budget_action", "warn")
+    budget.record_spend(1.25)
+    app = _open()
+
+    _ask(app, "El cliente quiere un inventario")
+
+    assert _chat(app)[-1] == ("assistant", BASIC)
+    assert "sigue respondiendo" in app.sidebar.warning[0].value
+
+
+def test_the_client_reads_the_usage_the_api_reports(spending, monkeypatch):
+    monkeypatch.setattr(spending, "daily_budget_usd", 2.0)
+    budget.record_spend(0.5)
+
+    usage = api_client.fetch_usage(TestClient(api))
+
+    assert usage == {
+        "day": budget.today().isoformat(),
+        "spent_usd": 0.5,
+        "budget_usd": 2.0,
+        "budget_action": "block",
+        "remaining_usd": 1.5,
+    }

@@ -16,6 +16,7 @@ import httpx
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 
 CONTEXT_PATH = "/api/v1/context"
+USAGE_PATH = "/api/v1/usage"
 STREAM_PATH = "/api/v1/estimate/stream"
 
 Message = dict[str, str]
@@ -57,14 +58,23 @@ def _raise_for_problem(response: httpx.Response) -> None:
     raise ApiError(describe_problem(problem))
 
 
-def fetch_context(client: httpx.Client) -> dict[str, Any]:
-    """The system prompt, the injected examples and the model of a default request."""
+def _get(client: httpx.Client, path: str) -> dict[str, Any]:
     try:
-        response = client.get(CONTEXT_PATH)
+        response = client.get(path)
     except httpx.HTTPError as error:
         raise _unreachable(client, error) from error
     _raise_for_problem(response)
     return response.json()
+
+
+def fetch_context(client: httpx.Client) -> dict[str, Any]:
+    """The system prompt, the injected examples and the model of a default request."""
+    return _get(client, CONTEXT_PATH)
+
+
+def fetch_usage(client: httpx.Client) -> dict[str, Any]:
+    """What the API has spent today (UTC) and its daily budget, if it has one."""
+    return _get(client, USAGE_PATH)
 
 
 def _sse_events(lines: Iterator[str]) -> Iterator[tuple[str, Any]]:

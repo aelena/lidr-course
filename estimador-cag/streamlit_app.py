@@ -51,6 +51,10 @@ def seconds(milliseconds: int) -> str:
     return f"{milliseconds / 1000:.1f} s".replace(".", ",")
 
 
+def usd(amount: float, decimals: int = 4) -> str:
+    return f"{amount:.{decimals}f} USD".replace(".", ",")
+
+
 def show_metrics(panel: DeltaGenerator, context: dict[str, Any], call: dict[str, Any] | None) -> None:
     """Fill the metrics panel with the last call, or with what the next one will use."""
     with panel.container():
@@ -65,8 +69,31 @@ def show_metrics(panel: DeltaGenerator, context: dict[str, Any], call: dict[str,
         right.metric("Tokens de salida", thousands(call["output_tokens"]))
         left.metric("Tiempo de respuesta", seconds(call["latency_ms"]))
         right.metric("Primer token", seconds(call["first_token_ms"]))
+        # A call to one estimation costs fractions of a cent, hence the five decimals.
+        cost = call.get("cost_usd")
+        left.metric("Coste", "sin precio" if cost is None else usd(cost, 5))
         if call["finish_reason"] not in ("stop", "end_turn"):
             st.warning(f"Respuesta incompleta: el modelo paró por `{call['finish_reason']}`.")
+
+
+def show_usage(panel: DeltaGenerator, usage: dict[str, Any]) -> None:
+    """Fill the spend panel: what the API has spent today against its daily budget."""
+    spent, budget = usage["spent_usd"], usage["budget_usd"]
+    with panel.container():
+        st.subheader("Gasto de hoy")
+        if budget is None:
+            st.markdown(f"**{usd(spent)}**")
+            st.caption("Día UTC, todas las llamadas a la API. Sin presupuesto diario configurado.")
+            return
+        st.markdown(f"**{usd(spent)}** de {usd(budget, 2)}")
+        st.progress(min(spent / budget, 1.0) if budget else 1.0)
+        st.caption("Día UTC, todas las llamadas a la API. Lo informa `GET /api/v1/usage`.")
+        if spent >= budget:
+            st.warning(
+                "Presupuesto diario alcanzado: la API rechaza las llamadas hasta las 00:00 UTC."
+                if usage["budget_action"] == "block"
+                else "Presupuesto diario superado: la API avisa en su log y sigue respondiendo."
+            )
 
 
 def show_context(context: dict[str, Any]) -> None:
@@ -105,6 +132,7 @@ st.caption(
 client = api_client.http_client(api_base_url())
 try:
     context = api_client.fetch_context(client)
+    usage = api_client.fetch_usage(client)
 except ApiError as error:
     st.error(str(error))
     st.button("Reintentar")  # any click reruns the script
@@ -119,6 +147,9 @@ with st.sidebar:
     # A placeholder, so the metrics can be replaced as soon as a stream ends.
     metrics_panel = st.empty()
     show_metrics(metrics_panel, context, st.session_state.last_call)
+    st.divider()
+    usage_panel = st.empty()
+    show_usage(usage_panel, usage)
     st.divider()
     show_context(context)
     st.divider()
@@ -145,3 +176,8 @@ if prompt := st.chat_input("Pega aquí la transcripción de la reunión"):
             ]
             st.session_state.last_call = stream.result
             show_metrics(metrics_panel, context, stream.result)
+    # The spend has changed if the model was called; a spent budget shows here too.
+    try:
+        show_usage(usage_panel, api_client.fetch_usage(client))
+    except ApiError:
+        pass  # the panel keeps the figures it had
