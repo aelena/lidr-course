@@ -11,13 +11,15 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 ## Características
 
 - Interfaz de chat en Streamlit, cliente HTTP de la API: se pega la transcripción, la estimación aparece en streaming según la escribe el modelo y se puede seguir preguntando sobre ella.
-- Panel lateral de solo lectura con el system prompt, las estimaciones de ejemplo inyectadas y las métricas de la última llamada.
+- Panel lateral de solo lectura con el system prompt, las estimaciones de ejemplo inyectadas, las métricas y el coste de la última llamada, y el gasto del día.
 - Endpoint `POST /api/v1/estimate` que recibe una transcripción y devuelve la estimación en markdown.
 - Proveedor configurable: OpenAI o Anthropic, elegido con `LLM_PROVIDER`.
 - Tres formas de tratar una transcripción con ruido: enviarla tal cual, dar instrucciones de limpieza en el prompt, o extraer antes los requisitos con una primera llamada.
 - Validación opcional de cada estimación: estructura, sumas de horas y costes, y respuestas cortadas.
 - Endpoint `POST /api/v1/estimate/stream`, que envía la estimación por Server-Sent Events según la escribe el modelo.
 - Ejemplos de contexto en JSON (`app/context/examples.json`), fáciles de ampliar sin tocar código.
+- Coste en USD de cada llamada, calculado con los tokens que informa el proveedor, y gasto acumulado del día en `GET /api/v1/usage`.
+- Presupuesto diario global, que al agotarse bloquea las llamadas o solo avisa, según la configuración, y aviso en el log cuando una respuesta sale cara.
 - Errores en formato Problem Details (RFC 9457), iguales en todos los endpoints.
 - Configuración validada al arrancar con `pydantic-settings`.
 - Documentación interactiva (Swagger) en `/docs`.
@@ -153,9 +155,12 @@ cp .env.example .env
 | `LLM_MODEL` | Modelo a utilizar | `gpt-4o-mini` |
 | `APP_ENV` | Entorno de ejecución | `development` |
 | `LOG_LEVEL` | Nivel de logging (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) | `DEBUG` |
+| `DAILY_BUDGET_USD` | Presupuesto diario en USD para todo el servicio. Ver [Coste y presupuesto diario](#coste-y-presupuesto-diario) | Sin valor: no hay presupuesto |
+| `BUDGET_ACTION` | Qué hace la API cuando el gasto del día alcanza el presupuesto: `block` (rechaza las llamadas) o `warn` (avisa en el log y sigue) | `block` |
+| `COST_ALERT_USD` | Coste en USD a partir del cual una sola respuesta deja un aviso en el log | Sin valor: no hay aviso |
 | `ESTIMATOR_API_BASE_URL` | Dirección de la API. Solo la usa la interfaz de chat | `http://127.0.0.1:8000` |
 
-La aplicación no arranca si falta la clave del proveedor seleccionado. Si cambias a Anthropic, cambia también `LLM_MODEL` (por ejemplo, `claude-haiku-4-5`).
+La aplicación no arranca si falta la clave del proveedor seleccionado, ni si un umbral de gasto tiene un valor que no es válido. Si cambias a Anthropic, cambia también `LLM_MODEL` (por ejemplo, `claude-haiku-4-5`).
 
 `.env` está en `.gitignore`: las claves no se versionan.
 
@@ -170,7 +175,7 @@ El estimador son dos procesos: la API, que construye el prompt y llama al LLM, y
 ```mermaid
 flowchart LR
     B["Navegador"] --> S["<b>Interfaz de chat</b><br/>streamlit_app.py · ui/api_client.py<br/><i>sin API key, no llama al LLM</i>"]
-    S -- "HTTP · SSE<br/>POST /api/v1/estimate/stream<br/>GET /api/v1/context" --> A["<b>API</b><br/>FastAPI · app/<br/><i>prompt CAG, API key, validación</i>"]
+    S -- "HTTP · SSE<br/>POST /api/v1/estimate/stream<br/>GET /api/v1/context<br/>GET /api/v1/usage" --> A["<b>API</b><br/>FastAPI · app/<br/><i>prompt CAG, API key, validación</i>"]
     C["curl · Swagger · otros clientes"] --> A
     A --> L["OpenAI / Anthropic"]
 ```
@@ -194,7 +199,7 @@ La conversación se guarda en `st.session_state`, así que permanece en pantalla
 
 La respuesta se muestra en streaming: la interfaz lee los eventos de `POST /api/v1/estimate/stream` y `st.write_stream` pinta cada fragmento en cuanto llega. Con `gpt-4o-mini` el primer fragmento tarda uno o dos segundos y una estimación entera entre seis y diez.
 
-La interfaz no importa nada de `app/`: solo conoce la API por HTTP (`ui/api_client.py`). Si la API no está arrancada, la página lo dice y ofrece reintentar. Si la API devuelve un problema (una petición inválida, un fallo del proveedor), se muestra su título y su detalle en el chat y ese turno no se guarda.
+La interfaz no importa nada de `app/`: solo conoce la API por HTTP (`ui/api_client.py`). Si la API no está arrancada, la página lo dice y ofrece reintentar. Si la API devuelve un problema (una petición inválida, un fallo del proveedor, el presupuesto diario agotado), se muestra su título y su detalle en el chat y ese turno no se guarda.
 
 La dirección de la API se lee de `ESTIMATOR_API_BASE_URL`: variable de entorno o `.env`, después los [secretos de Streamlit](https://docs.streamlit.io/develop/concepts/connections/secrets-management), y por defecto `http://127.0.0.1:8000`.
 
@@ -204,11 +209,14 @@ La barra lateral (se pliega con la flecha de su esquina) muestra, sin permitir e
 
 | Sección | Contenido |
 |---|---|
-| Última llamada | Modelo y proveedor, tokens de entrada, tokens de salida, tiempo de respuesta total y tiempo hasta el primer token. Llegan en el evento `done` del stream y se actualizan al terminar cada respuesta |
+| Última llamada | Modelo y proveedor, tokens de entrada, tokens de salida, tiempo de respuesta total, tiempo hasta el primer token y coste en USD. Llegan en el evento `done` del stream y se actualizan al terminar cada respuesta |
+| Gasto de hoy | Lo que la API lleva gastado en el día UTC y, si hay presupuesto diario, el presupuesto y una barra con la parte consumida. Lo informa `GET /api/v1/usage` y se actualiza al terminar cada respuesta |
 | System prompt | El mensaje de sistema completo que la API envía en cada llamada. Lo informa `GET /api/v1/context` |
 | Contexto estático inyectado | Las estimaciones anteriores que viajan dentro del system prompt (3 por defecto), cada una con el resumen de su reunión, sus horas y su coste |
 
 Los tokens de entrada crecen con cada turno, porque la conversación entera vuelve a enviarse; el system prompt, en cambio, es idéntico en todas las llamadas. "Nueva conversación" vacía el chat y las métricas.
+
+El gasto de hoy no es el de la conversación ni el de la sesión del navegador: es el de la API entera, con las llamadas de cualquier cliente, así que "Nueva conversación" no lo pone a cero. Cuando el presupuesto está agotado, el panel lo avisa y dice si la API está rechazando las llamadas o solo dejando el aviso en su log.
 
 ### Generar una estimación con la API
 
@@ -230,12 +238,13 @@ Respuesta:
   "input_tokens": 1013,
   "output_tokens": 122,
   "latency_ms": 3850,
+  "cost_usd": 0.00022515,
   "extracted_requirements": null,
   "validation": null
 }
 ```
 
-`estimation` es el markdown tal como lo escribe el modelo. `total_hours` no sale del modelo: se suma en código a partir de las tareas del desglose, y es `null` si no se pudo leer ninguna.
+`estimation` es el markdown tal como lo escribe el modelo. `total_hours` no sale del modelo: se suma en código a partir de las tareas del desglose, y es `null` si no se pudo leer ninguna. `cost_usd` tampoco sale del modelo: se calcula con los tokens de la respuesta y una tabla de precios (ver [Coste y presupuesto diario](#coste-y-presupuesto-diario)).
 
 Solo `transcription` es obligatorio. El resto de campos del cuerpo ajustan cómo se construye el prompt y cómo se llama al modelo:
 
@@ -254,7 +263,7 @@ Modos de `preprocessing`:
 
 - `none`: la transcripción se envía tal cual.
 - `inline_cleaning`: el prompt de sistema indica al modelo cómo leer una reunión real (ignorar charla informal, resolver contradicciones, interpretar jerga).
-- `two_phase`: una primera llamada al LLM convierte la transcripción en una lista de requisitos, que es lo que recibe la llamada de estimación. La lista vuelve en `extracted_requirements`, y los tokens de ambas llamadas se suman.
+- `two_phase`: una primera llamada al LLM convierte la transcripción en una lista de requisitos, que es lo que recibe la llamada de estimación. La lista vuelve en `extracted_requirements`, y los tokens y el coste de ambas llamadas se suman.
 
 Con `"evaluate": true`, `validation` indica si la estimación tiene desglose de tareas, total de horas, equipo y duración, si el total que escribió el modelo coincide con la suma de las tareas (y lo mismo con los costes, cuando los hay) y si el modelo terminó sin cortarse. El modelo se equivoca al sumar con cierta frecuencia, y esta comprobación lo detecta.
 
@@ -287,6 +296,7 @@ En Windows, Git Bash y PowerShell pueden enviar los acentos en una codificación
 | `POST` | `/api/v1/estimate` | Genera una estimación a partir de una transcripción |
 | `POST` | `/api/v1/estimate/stream` | Genera la estimación en streaming (Server-Sent Events) |
 | `GET` | `/api/v1/context` | System prompt y estimaciones de ejemplo que envía una petición por defecto (solo lectura) |
+| `GET` | `/api/v1/usage` | Gasto del día (UTC), presupuesto diario y lo que queda de él (solo lectura) |
 | `GET` | `/health` | Estado del servicio, entorno, proveedor y modelo |
 | `GET` | `/docs` | Documentación Swagger |
 | `GET` | `/redoc` | Documentación ReDoc |
@@ -313,6 +323,7 @@ Todos los errores de la API siguen [Problem Details (RFC 9457)](https://www.rfc-
 | Estado | `type` | Cuándo |
 |---|---|---|
 | `422` | `urn:estimador-cag:problem:validation-error` | El cuerpo no es válido. `errors` lleva una entrada por campo, con un puntero JSON al campo (`/history/0/role`) |
+| `429` | `urn:estimador-cag:problem:budget-exceeded` | El gasto del día ha alcanzado `DAILY_BUDGET_USD` y `BUDGET_ACTION` es `block`. `detail` trae lo gastado y el límite, y la cabecera `Retry-After`, los segundos que faltan para las 00:00 UTC |
 | `502` | `urn:estimador-cag:problem:llm-provider-error` | El proveedor de LLM falla o no devuelve una estimación utilizable. `detail` trae su mensaje |
 | `404`, `405`… | `about:blank` | Errores HTTP genéricos: el título es el del propio estado |
 | `500` | `about:blank` | Fallo inesperado. La causa va al log, no a la respuesta |
@@ -337,7 +348,7 @@ event: token
 data: "ación: Landing Page\n\n"
 
 event: done
-data: {"model": "gpt-4o-mini", "provider": "openai", "finish_reason": "stop", "total_hours": 130.0, "input_tokens": 1118, "output_tokens": 405, "latency_ms": 4801, "first_token_ms": 791, "extracted_requirements": null, "validation": null}
+data: {"model": "gpt-4o-mini", "provider": "openai", "finish_reason": "stop", "total_hours": 130.0, "input_tokens": 1118, "output_tokens": 405, "latency_ms": 4801, "extracted_requirements": null, "first_token_ms": 791, "cost_usd": 0.0004107, "validation": null}
 ```
 
 El `data` de cada evento es JSON:
@@ -346,7 +357,7 @@ El `data` de cada evento es JSON:
 |---|---|
 | `token` | Una cadena con el siguiente fragmento del texto. Va codificada como JSON para que los saltos de línea no rompan el formato: hay que decodificarla antes de concatenar |
 | `done` | Los campos de la respuesta de `/estimate` salvo `estimation`, más `first_token_ms`. Es el último evento de una respuesta correcta |
-| `error` | Un objeto Problem Details (ver [Errores](#errores)) si el proveedor falla. Para entonces el estado HTTP ya es 200, así que el fallo se comunica con este evento |
+| `error` | Un objeto Problem Details (ver [Errores](#errores)) si el proveedor falla o si el presupuesto diario está agotado. Para entonces el estado HTTP ya es 200, así que el fallo se comunica con este evento |
 
 Además de las opciones de `/estimate`, el cuerpo admite `history`: los turnos anteriores de la conversación (`{"role": "user" | "assistant", "content": "..."}`, del más antiguo al más reciente), para seguir preguntando sobre una estimación. Un cuerpo inválido devuelve `422` antes de empezar a transmitir.
 
@@ -366,6 +377,80 @@ stream.result  # mismas claves que la respuesta del endpoint, más first_token_m
 
 Recibe la conversación completa (mensajes `user` y `assistant` alternados, el último del usuario), de modo que se puede seguir preguntando sobre una estimación. Construye el mismo mensaje de sistema que el endpoint, acepta las mismas opciones (`GenerationOptions`) y no llama al proveedor hasta que se empieza a iterar. `first_token_ms` es el tiempo hasta el primer fragmento; `latency_ms`, el total.
 
+### Coste y presupuesto diario
+
+Cada respuesta lleva `cost_usd`: el coste en USD de la petición, en `/estimate` y en el evento `done` del stream. Se calcula después de la llamada, con los tokens de entrada y de salida que informa el proveedor y una tabla de precios por millón de tokens (`app/services/costs.py`). Con `two_phase` incluye también la llamada de extracción. No se cuentan tokens antes de llamar al modelo.
+
+| Modelo | Entrada (USD por millón de tokens) | Salida (USD por millón de tokens) |
+|---|---|---|
+| `gpt-4o-mini` | 0,15 | 0,60 |
+| `gpt-4o` | 2,50 | 10,00 |
+| `claude-haiku-4-5` | 1,00 | 5,00 |
+
+Un nombre con fecha, como `gpt-4o-mini-2024-07-18` o `claude-haiku-4-5-20251001`, usa el precio de su modelo base.
+
+La API suma el coste de cada llamada al gasto del día. El día es UTC: el gasto vuelve a cero a las 00:00 UTC. Sobre ese gasto hay dos umbrales, los dos globales: se fijan en la configuración y ninguna petición puede cambiarlos.
+
+| Umbral | Variable | Qué vigila | Qué pasa al superarlo |
+|---|---|---|---|
+| Presupuesto diario | `DAILY_BUDGET_USD` | El gasto acumulado del día | Depende de `BUDGET_ACTION` |
+| Aviso por respuesta cara | `COST_ALERT_USD` | El coste de una sola respuesta | Un aviso en el log (`expensive_response`). Nunca bloquea: la respuesta se devuelve igual |
+
+Sin valor, el umbral no existe: sin `DAILY_BUDGET_USD` no se rechaza nada y sin `COST_ALERT_USD` no hay avisos.
+
+`BUDGET_ACTION` decide qué ocurre cuando el gasto del día ha alcanzado el presupuesto:
+
+- `block` (por defecto): la API deja de llamar al modelo y responde con un problema `429` hasta el día siguiente.
+- `warn`: la API deja un aviso en el log (`daily_budget_exceeded`) en cada petición y sigue respondiendo. Sirve para saber cuándo se habría cortado sin cortar el servicio.
+
+El presupuesto se comprueba antes de llamar al modelo, con lo que ya está gastado; lo que va a costar una llamada no se sabe hasta que termina. Por eso la llamada que cruza el límite se completa, y es la siguiente la que se rechaza: el gasto del día puede pasar del presupuesto en lo que cueste esa última llamada. Es el comportamiento buscado.
+
+Con `block`, `POST /api/v1/estimate` responde:
+
+```text
+HTTP/1.1 429 Too Many Requests
+Content-Type: application/problem+json
+Retry-After: 30112
+```
+
+```json
+{
+  "type": "urn:estimador-cag:problem:budget-exceeded",
+  "title": "The daily budget has been reached",
+  "status": 429,
+  "detail": "Spent 1.0003 USD today (UTC) of a daily budget of 1.0000 USD. No more calls to the model until 00:00 UTC.",
+  "instance": "/api/v1/estimate"
+}
+```
+
+`Retry-After` son los segundos que faltan para las 00:00 UTC. En `POST /api/v1/estimate/stream` el mismo objeto llega como evento `error`, el único del stream, y sin la cabecera, porque el estado HTTP ya es 200.
+
+`GET /api/v1/usage` informa del gasto del día sin llamar al modelo:
+
+```bash
+curl http://127.0.0.1:8000/api/v1/usage
+```
+
+```json
+{
+  "day": "2026-12-01",
+  "spent_usd": 0.0041,
+  "budget_usd": 1.0,
+  "budget_action": "block",
+  "remaining_usd": 0.9959
+}
+```
+
+`budget_usd` y `remaining_usd` son `null` si no hay presupuesto; `remaining_usd` nunca baja de cero. Es de solo lectura, y es lo que muestra la interfaz de chat en "Gasto de hoy".
+
+Límites de esta versión:
+
+- **El gasto se guarda en memoria.** Vuelve a cero al reiniciar la API (también con cada recarga de `--reload`) y cada proceso lleva su propia cuenta: con varios workers, cada uno tendría su presupuesto. Redis lo sustituirá; el gasto está detrás de una interfaz (`SpendStore`, en `app/services/budget.py`) para cambiar el almacén sin tocar a quien lo usa.
+- **La tabla de precios se mantiene a mano.** Los precios son los de la tabla de referencia del curso y no se han contrastado con los que publican hoy los proveedores. Si un proveedor cambia un precio, o se usa un modelo nuevo, hay que editar `PRICES` en `app/services/costs.py`.
+- **Un modelo que no está en la tabla no tiene coste.** Su `cost_usd` es `null`, la API lo avisa en el log (`model_price_unknown`) y la llamada no suma al gasto del día, así que el presupuesto no la ve.
+- **Solo cuentan las llamadas que acaban en una estimación.** Si el proveedor falla a mitad, o devuelve una respuesta vacía, la petición termina en error y sus tokens no se suman, aunque el proveedor los haya cobrado.
+- **Peticiones simultáneas.** Varias peticiones que pasan la comprobación a la vez se completan todas, aunque entre ellas superen el presupuesto.
+
 ## Estructura del proyecto
 
 ```
@@ -375,11 +460,13 @@ estimador-cag/
 │   ├── config.py            # Configuración desde .env y logging (structlog)
 │   ├── problems.py          # Respuestas de error en formato Problem Details
 │   ├── routers/
-│   │   └── estimations.py   # Endpoint HTTP
+│   │   └── estimations.py   # Endpoints HTTP
 │   ├── schemas/
 │   │   └── estimation.py    # Schemas de request y response
 │   ├── services/
 │   │   ├── llm_service.py   # Construcción del prompt y llamada al LLM (completa o en streaming)
+│   │   ├── costs.py         # Tabla de precios y coste de una llamada
+│   │   ├── budget.py        # Gasto del día, presupuesto diario y aviso por respuesta cara
 │   │   └── evaluation.py    # Validación de la estructura de una estimación
 │   └── context/
 │       ├── examples.json    # Estimaciones anteriores (datos)

@@ -26,6 +26,7 @@ Estados: ✅ cumplido · ⏳ pendiente · 🎓 aplazado a la clase en vivo.
 | A2 | Los errores de la API siguen Problem Details (RFC 9457, `application/problem+json`) | ✅ | `tests/test_problems.py` |
 | A3 | La interfaz de chat pasa por la API en cada llamada; no llama al LLM ni importa el servicio | ✅ | `test_the_interface_imports_nothing_from_the_service`; comprobado en el navegador con los dos procesos |
 | A4 | Los ejemplos de contexto llevan costes a tarifas del mercado español y el validador los comprueba | ✅ | `test_raw_examples_are_priced_at_the_rates_the_prompt_gives` |
+| A5 | Coste por llamada (`cost_usd`) con los tokens reales, gasto acumulado del día (UTC) en `GET /api/v1/usage` y dos umbrales globales en la configuración: presupuesto diario, que bloquea con un problema `429` o solo avisa según `BUDGET_ACTION`, y aviso por respuesta cara. El panel lateral muestra el coste de la última llamada y el gasto del día | ✅ | `tests/test_costs.py`, `tests/test_budget.py`, `tests/test_budget_api.py`; entre ellos `test_the_call_that_crosses_the_budget_is_answered_and_the_next_one_is_rejected`, `test_a_spent_budget_is_a_429_problem_that_says_when_to_retry`, `test_a_spent_budget_becomes_an_error_event_in_the_stream`, `test_with_the_warn_action_a_spent_budget_still_answers` y `test_a_response_above_the_alert_logs_a_warning_and_still_counts`. En la interfaz, `test_the_spend_is_updated_when_a_stream_ends` y `test_a_spent_budget_is_shown_in_the_chat_and_in_the_sidebar`. Sin comprobar todavía contra un proveedor real ni en el navegador |
 
 ## Aplazados a la clase en vivo
 
@@ -35,7 +36,7 @@ Están en la rama de referencia, pero se construyen en la clase del 2026-12-01:
 |---|---|---|
 | V1 | Capa sobre el LLM con LiteLLM: reintentos, timeout y cambio a un modelo de respaldo. El streaming sigue informando de tokens y `finish_reason` reales en el evento `done` | 🎓 |
 | V2 | Cache de respuestas en Redis, con `cache_hit` en la respuesta. La clave cubre todo lo que se envía al modelo: system prompt, conversación completa, modelo y parámetros de generación | 🎓 |
-| V3 | Coste por llamada (`cost_usd`) | 🎓 |
+| V3 | Coste por llamada (`cost_usd`). Adelantado en A5 con una tabla de precios propia y el gasto en memoria; queda para la clase llevar el gasto a Redis | 🎓 |
 
 ## Diferencias conscientes con la referencia
 
