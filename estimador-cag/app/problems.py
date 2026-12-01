@@ -15,6 +15,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.services.budget import BudgetExceededError, seconds_until_reset
 from app.services.llm_service import LLMServiceError
 
 log = structlog.get_logger()
@@ -24,6 +25,7 @@ PROBLEM_JSON = "application/problem+json"
 # Problem types of this API. They identify the kind of problem; they are not links.
 VALIDATION_ERROR = "urn:estimador-cag:problem:validation-error"
 LLM_PROVIDER_ERROR = "urn:estimador-cag:problem:llm-provider-error"
+BUDGET_EXCEEDED = "urn:estimador-cag:problem:budget-exceeded"
 GENERIC = "about:blank"  # RFC 9457: the problem has no meaning beyond its HTTP status
 
 
@@ -73,6 +75,19 @@ def llm_provider_problem(error: LLMServiceError, instance: str | None = None) ->
     )
 
 
+def budget_exceeded_problem(
+    error: BudgetExceededError, instance: str | None = None
+) -> dict[str, Any]:
+    """The daily budget is spent: the client has to wait for the next UTC day, hence 429."""
+    return problem(
+        HTTPStatus.TOO_MANY_REQUESTS,
+        type=BUDGET_EXCEEDED,
+        title="The daily budget has been reached",
+        detail=f"{error} No more calls to the model until 00:00 UTC.",
+        instance=instance,
+    )
+
+
 def _response(body: dict[str, Any], headers: dict[str, str] | None = None) -> JSONResponse:
     return JSONResponse(body, status_code=body["status"], media_type=PROBLEM_JSON, headers=headers)
 
@@ -115,6 +130,14 @@ async def _llm_error(request: Request, error: LLMServiceError) -> JSONResponse:
     return _response(llm_provider_problem(error, request.url.path))
 
 
+async def _budget_error(request: Request, error: BudgetExceededError) -> JSONResponse:
+    # Already logged where the budget is checked.
+    return _response(
+        budget_exceeded_problem(error, request.url.path),
+        headers={"Retry-After": str(seconds_until_reset())},
+    )
+
+
 async def _unexpected_error(request: Request, error: Exception) -> JSONResponse:
     # The cause goes to the log, never to the client.
     log.error("unhandled_error", path=request.url.path, error_type=type(error).__name__)
@@ -131,6 +154,7 @@ def install_problem_handlers(app: FastAPI) -> None:
     app.add_exception_handler(RequestValidationError, _validation_error)
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(LLMServiceError, _llm_error)
+    app.add_exception_handler(BudgetExceededError, _budget_error)
     app.add_exception_handler(Exception, _unexpected_error)
 
 
@@ -144,5 +168,6 @@ def _documented(description: str) -> dict[str, Any]:
 # For `APIRouter(responses=...)`, so the OpenAPI document shows the real error format.
 PROBLEM_RESPONSES: dict[int | str, dict[str, Any]] = {
     422: _documented("The request body is not valid."),
+    429: _documented("The daily budget has been reached and the service is set to block."),
     502: _documented("The LLM provider failed or returned no usable estimation."),
 }

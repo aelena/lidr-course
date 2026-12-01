@@ -1,3 +1,4 @@
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -92,6 +93,20 @@ class PromptContext(BaseModel):
     )
 
 
+class Usage(BaseModel):
+    """The day's spend of the service against its daily budget."""
+
+    day: date = Field(description="The UTC day the spend belongs to.")
+    spent_usd: float = Field(description="Cost of the calls made so far today.")
+    budget_usd: float | None = Field(description="DAILY_BUDGET_USD; null when there is no budget.")
+    budget_action: Literal["block", "warn"] = Field(
+        description="What happens once the budget is reached: reject the calls or only log."
+    )
+    remaining_usd: float | None = Field(
+        description="What is left of the budget, never below zero; null when there is no budget."
+    )
+
+
 class EstimationValidation(BaseModel):
     is_valid: bool
     task_count: int
@@ -113,6 +128,13 @@ class EstimationResponse(BaseModel):
     input_tokens: int
     output_tokens: int
     latency_ms: int = Field(description="Time spent calling the model.")
+    cost_usd: float | None = Field(
+        default=None,
+        description=(
+            "Cost of the request in USD, from its tokens and the price table; "
+            "null when the model is not in the table."
+        ),
+    )
     extracted_requirements: str | None = Field(
         default=None,
         description="Requirements list from the first call of 'two_phase' preprocessing.",

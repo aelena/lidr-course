@@ -92,6 +92,6 @@ def test_an_unexpected_error_is_a_500_problem_that_hides_the_cause(monkeypatch):
 def test_the_openapi_document_declares_the_problem_format(client):
     responses = client.get("/openapi.json").json()["paths"][URL]["post"]["responses"]
 
-    for status in ("422", "502"):
+    for status in ("422", "429", "502"):
         schema = responses[status]["content"][PROBLEM_JSON]["schema"]
         assert {"type", "title", "status", "detail", "instance"} <= set(schema["properties"])

@@ -26,6 +26,8 @@ from app.context.examples import (
     format_examples_for_prompt,
     select_examples,
 )
+from app.services.budget import check_budget, record_spend
+from app.services.costs import call_cost
 from app.services.evaluation import sum_task_hours
 
 log = structlog.get_logger()
@@ -445,6 +447,9 @@ def _build_result(
         "extracted_requirements": _requirements(extraction),
         **extra,
     }
+    # Both calls of a two-phase request use the same model, so their tokens add up.
+    result["cost_usd"] = call_cost(model, result["input_tokens"], result["output_tokens"])
+    record_spend(result["cost_usd"], model=model)
     log.info(
         "estimation_generated",
         **{key: result[key] for key in result if key not in ("estimation", "extracted_requirements")},
@@ -456,6 +461,7 @@ async def generate_estimation(
     transcription: str, opts: GenerationOptions | None = None
 ) -> dict[str, Any]:
     """Generate a software estimation from a meeting transcription using the configured LLM."""
+    check_budget()
     opts = opts or GenerationOptions()
     settings = get_settings()
     model = opts.model or settings.llm_model
@@ -506,6 +512,7 @@ def stream_estimation(
 def _estimation_deltas(
     messages: list[Message], opts: GenerationOptions
 ) -> Generator[str, None, dict[str, Any]]:
+    check_budget()  # runs when iteration starts: nothing has been sent yet
     settings = get_settings()
     model = opts.model or settings.llm_model
     stream = partial(_stream, settings, model, max_tokens=opts.max_tokens)

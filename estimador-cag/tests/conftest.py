@@ -14,9 +14,26 @@ if not RUN_LLM_EVAL:
 import pytest
 from fastapi.testclient import TestClient
 
+from app.config import get_settings
 from app.main import app
+from app.services import budget
 
 
 @pytest.fixture
 def client() -> TestClient:
     return TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def spending(monkeypatch):
+    """Start every test with nothing spent and no thresholds, whatever .env says.
+
+    Yields the settings, so a test can set a threshold with `monkeypatch.setattr`.
+    """
+    settings = get_settings()
+    monkeypatch.setattr(settings, "daily_budget_usd", None)
+    monkeypatch.setattr(settings, "budget_action", "block")
+    monkeypatch.setattr(settings, "cost_alert_usd", None)
+    budget.get_spend_store.cache_clear()
+    yield settings
+    budget.get_spend_store.cache_clear()

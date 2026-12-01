@@ -3,7 +3,7 @@ from functools import lru_cache
 from typing import Literal, Self
 
 import structlog
-from pydantic import SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -22,6 +22,16 @@ class Settings(BaseSettings):
     llm_model: str = "gpt-4o-mini"
     app_env: str = "development"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "DEBUG"
+    # Spending thresholds, global to the service; None switches a threshold off.
+    daily_budget_usd: float | None = Field(default=None, ge=0)
+    budget_action: Literal["block", "warn"] = "block"
+    cost_alert_usd: float | None = Field(default=None, ge=0)
+
+    @field_validator("daily_budget_usd", "cost_alert_usd", mode="before")
+    @classmethod
+    def blank_means_unset(cls, value: object) -> object:
+        """`DAILY_BUDGET_USD=` in .env is the same as leaving the variable out."""
+        return None if isinstance(value, str) and not value.strip() else value
 
     @model_validator(mode="after")
     def require_key_for_selected_provider(self) -> Self:

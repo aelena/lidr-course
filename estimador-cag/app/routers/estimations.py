@@ -6,13 +6,16 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.config import get_settings
 from app.context.examples import render_estimation, select_examples, total_cost, total_hours
-from app.problems import PROBLEM_RESPONSES, llm_provider_problem
+from app.problems import PROBLEM_RESPONSES, budget_exceeded_problem, llm_provider_problem
 from app.schemas.estimation import (
     EstimationRequest,
     EstimationResponse,
     PromptContext,
     StreamEstimationRequest,
+    Usage,
 )
+from app.services import budget
+from app.services.budget import BudgetExceededError
 from app.services.evaluation import evaluate_estimation_structure
 from app.services.llm_service import (
     GenerationOptions,
@@ -72,11 +75,21 @@ def read_prompt_context() -> PromptContext:
     )
 
 
+@router.get("/usage", response_model=Usage)
+def read_usage() -> Usage:
+    """Show what the service has spent today (UTC) and what is left of the daily budget.
+
+    Read-only: the thresholds are set in the configuration, never per request.
+    """
+    return Usage(**budget.usage())
+
+
 @router.post("/estimate", response_model=EstimationResponse)
 async def create_estimation(request: EstimationRequest) -> EstimationResponse:
     """Receive a meeting transcription and return a software project estimation.
 
-    A provider failure is not caught here: it becomes a 502 problem response.
+    Neither a provider failure nor a spent budget is caught here: they become
+    502 and 429 problem responses.
     """
     result = await generate_estimation(request.transcription, _options(request))
     return EstimationResponse(**result, validation=_validation(request, result))
@@ -93,8 +106,9 @@ def stream_estimation_events(
     - `token`: a string with the next piece of the estimation.
     - `done`: the fields of the `/estimate` response except `estimation`, plus
       `first_token_ms`. It is the last event of a successful stream.
-    - `error`: a problem object (RFC 9457) when the provider fails. The HTTP
-      status is already 200 by then, so this event is how a failure is reported.
+    - `error`: a problem object (RFC 9457) when the provider fails or the daily
+      budget is spent. The HTTP status is already 200 by then, so this event is
+      how a failure is reported.
     """
     conversation = [
         *(turn.model_dump() for turn in request.history),
@@ -107,6 +121,11 @@ def stream_estimation_events(
     except LLMServiceError as exc:
         log.error("estimation_stream_error", error=str(exc))
         yield ServerSentEvent(event="error", data=llm_provider_problem(exc, http_request.url.path))
+        return
+    except BudgetExceededError as exc:
+        yield ServerSentEvent(
+            event="error", data=budget_exceeded_problem(exc, http_request.url.path)
+        )
         return
 
     result = stream.result
