@@ -8,10 +8,10 @@ from app.config import get_settings
 from app.context.examples import render_estimation, select_examples, total_cost, total_hours
 from app.problems import PROBLEM_RESPONSES, budget_exceeded_problem, llm_provider_problem
 from app.schemas.estimation import (
-    EstimationRequest,
     EstimationResponse,
     PromptContext,
     StreamEstimationRequest,
+    TranscriptionRequest,
     Usage,
 )
 from app.services import budget
@@ -30,7 +30,7 @@ log = structlog.get_logger()
 router = APIRouter(prefix="/api/v1", tags=["estimations"], responses=PROBLEM_RESPONSES)
 
 
-def _options(request: EstimationRequest) -> GenerationOptions:
+def _options(request: TranscriptionRequest) -> GenerationOptions:
     return GenerationOptions(
         preprocessing=request.preprocessing,
         example_format=request.example_format,
@@ -42,7 +42,7 @@ def _options(request: EstimationRequest) -> GenerationOptions:
     )
 
 
-def _validation(request: EstimationRequest, result: dict) -> dict | None:
+def _validation(request: TranscriptionRequest, result: dict) -> dict | None:
     return (
         evaluate_estimation_structure(result["estimation"], result["finish_reason"])
         if request.evaluate
@@ -85,7 +85,7 @@ def read_usage() -> Usage:
 
 
 @router.post("/estimate", response_model=EstimationResponse)
-async def create_estimation(request: EstimationRequest) -> EstimationResponse:
+async def create_estimation(request: TranscriptionRequest) -> EstimationResponse:
     """Receive a meeting transcription and return a software project estimation.
 
     Neither a provider failure nor a spent budget is caught here: they become

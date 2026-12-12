@@ -1,0 +1,131 @@
+[
+  {
+    "title": "Plataforma de Gestión de Inventario",
+    "description": "El cliente necesita una plataforma web de gestión de inventario para sus tres almacenes. Quiere dar de alta productos, registrar entradas y salidas de stock, y que cada empleado acceda con permisos según su rol. La dirección pide un panel con métricas de rotación y alertas de stock bajo.",
+    "tasks": [
+      {
+        "name": "Diseño UI/UX",
+        "hours": 40,
+        "rate": 45
+      },
+      {
+        "name": "Backend API (CRUD inventario)",
+        "hours": 60,
+        "rate": 55
+      },
+      {
+        "name": "Autenticación y roles",
+        "hours": 20,
+        "rate": 55
+      },
+      {
+        "name": "Dashboard con métricas",
+        "hours": 30,
+        "rate": 55
+      },
+      {
+        "name": "Testing y QA",
+        "hours": 25,
+        "rate": 40
+      }
+    ],
+    "team": "2 desarrolladores full-stack + 1 diseñador UX (part-time)",
+    "duration": "6-8 semanas"
+  },
+  {
+    "title": "App Móvil de Reserva de Citas",
+    "description": "El cliente gestiona una red de clínicas dentales y quiere una app móvil para iOS y Android con la que los pacientes reserven, cambien y cancelen citas. Necesita recordatorios automáticos para reducir las ausencias, pago anticipado de la señal desde la app y un panel web para que recepción gestione la agenda de cada clínica.",
+    "tasks": [
+      {
+        "name": "Diseño UI/UX móvil",
+        "hours": 50,
+        "rate": 45
+      },
+      {
+        "name": "App móvil multiplataforma (iOS y Android)",
+        "hours": 120,
+        "rate": 55
+      },
+      {
+        "name": "Backend API (citas y disponibilidad)",
+        "hours": 70,
+        "rate": 55
+      },
+      {
+        "name": "Notificaciones push y recordatorios",
+        "hours": 25,
+        "rate": 55
+      },
+      {
+        "name": "Integración con pasarela de pago",
+        "hours": 30,
+        "rate": 60
+      },
+      {
+        "name": "Panel web de recepción",
+        "hours": 45,
+        "rate": 55
+      },
+      {
+        "name": "Testing y QA",
+        "hours": 40,
+        "rate": 40
+      },
+      {
+        "name": "Publicación en App Store y Google Play",
+        "hours": 15,
+        "rate": 55
+      }
+    ],
+    "team": "2 desarrolladores móviles + 1 desarrollador backend + 1 diseñador UX (part-time)",
+    "duration": "10-12 semanas"
+  },
+  {
+    "title": "Tienda Online con Integración ERP",
+    "description": "El cliente vende productos de cosmética natural en tienda física y quiere una tienda online propia. Necesita catálogo con variantes y filtros, carrito y pago con tarjeta y Bizum, cálculo de envíos por zona, y un panel para gestionar pedidos, devoluciones y cupones de descuento. El stock debe sincronizarse con el ERP que ya usan en la tienda.",
+    "tasks": [
+      {
+        "name": "Diseño UI/UX",
+        "hours": 55,
+        "rate": 45
+      },
+      {
+        "name": "Catálogo de productos (variantes, filtros y búsqueda)",
+        "hours": 60,
+        "rate": 55
+      },
+      {
+        "name": "Carrito y checkout",
+        "hours": 45,
+        "rate": 55
+      },
+      {
+        "name": "Integración con pasarela de pago",
+        "hours": 30,
+        "rate": 60
+      },
+      {
+        "name": "Cálculo de envíos por zona",
+        "hours": 20,
+        "rate": 55
+      },
+      {
+        "name": "Panel de administración (pedidos, devoluciones y cupones)",
+        "hours": 65,
+        "rate": 55
+      },
+      {
+        "name": "Sincronización de stock con el ERP",
+        "hours": 50,
+        "rate": 60
+      },
+      {
+        "name": "Testing y QA",
+        "hours": 45,
+        "rate": 40
+      }
+    ],
+    "team": "2 desarrolladores full-stack + 1 desarrollador backend + 1 diseñador UX (part-time)",
+    "duration": "10-12 semanas"
+  }
+]

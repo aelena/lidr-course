@@ -1,7 +1,8 @@
 from datetime import date
-from typing import Literal
+from enum import StrEnum
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, StringConstraints, field_validator
 
 from app.context.examples import ExampleFormat
 from app.services.llm_service import (
@@ -11,7 +12,44 @@ from app.services.llm_service import (
 )
 
 
+class ProjectType(StrEnum):
+    MOBILE_APP = "mobile_app"
+    WEB_SAAS = "web_saas"
+    INTERNAL_TOOL = "internal_tool"
+    DATA_PIPELINE = "data_pipeline"
+
+
+class DetailLevel(StrEnum):
+    SUMMARY = "summary"
+    MEDIUM = "medium"
+    DETAILED = "detailed"
+
+
+class OutputFormat(StrEnum):
+    PHASES_TABLE = "phases_table"
+    LINE_ITEMS = "line_items"
+    NARRATIVE = "narrative"
+
+
+# Surrounding whitespace is dropped before measuring: twenty spaces describe nothing.
+Description = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)
+]
+
+
 class EstimationRequest(BaseModel):
+    """What a client asks for: a project in the user's words and three bounded choices.
+
+    The user describes; the prompt is written by the service, from these fields.
+    """
+
+    description: Description = Field(description="The project to estimate, in the user's words.")
+    project_type: ProjectType = Field(description="The kind of project.")
+    detail_level: DetailLevel = Field(description="How deep the estimation goes.")
+    output_format: OutputFormat = Field(description="The layout of the estimation.")
+
+
+class TranscriptionRequest(BaseModel):
     transcription: str = Field(
         min_length=1, description="Transcription of the meeting with the client."
     )
@@ -71,7 +109,7 @@ class ConversationTurn(BaseModel):
     content: str = Field(min_length=1)
 
 
-class StreamEstimationRequest(EstimationRequest):
+class StreamEstimationRequest(TranscriptionRequest):
     history: list[ConversationTurn] = Field(
         default_factory=list,
         description=(

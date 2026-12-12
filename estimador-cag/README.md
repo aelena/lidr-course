@@ -466,6 +466,41 @@ El `docker-compose.yml` arranca un Redis que solo escucha en esta máquina (`127
 
 La cache está comprobada con los tests, contra un Redis simulado en memoria (`fakeredis`). No se ha medido todavía contra un Redis real.
 
+### Prompts en plantillas versionadas
+
+El prompt de estimación no está escrito en el código: vive en plantillas [Jinja2](https://jinja.palletsprojects.com/), una carpeta por versión.
+
+```
+app/prompts/
+├── loader.py
+└── estimation/
+    └── v1/
+        ├── system.j2      # rol, tarifas, reglas y un bloque por cada elección de la petición
+        ├── user.j2        # envuelve la descripción en <project_description>
+        ├── examples.j2    # ejemplos few-shot; system.j2 lo incluye con {% include %}
+        └── examples.json  # los datos de esos ejemplos: tareas, horas y tarifa
+```
+
+`render_estimation_prompt(request, version="v1")`, en `app/prompts/loader.py`, devuelve el par `(system, user)` listo para enviar al modelo como dos mensajes separados:
+
+```mermaid
+flowchart LR
+    R["<b>EstimationRequest</b><br/>description<br/>project_type<br/>detail_level<br/>output_format"] --> L["<b>render_estimation_prompt</b><br/><i>app/prompts/loader.py</i><br/>Jinja2 · StrictUndefined"]
+    V["<b>estimation/v1/</b><br/>system.j2 ← examples.j2<br/>user.j2<br/>examples.json"] --> L
+    L --> S["<b>system</b><br/><i>depende solo de las tres elecciones:<br/>se repite de llamada en llamada</i>"]
+    L --> U["<b>user</b><br/><i>la descripción, dentro de<br/>&lt;project_description&gt;</i>"]
+    L -.-> G["log <b>prompt_rendered</b><br/><i>versión · huella de cada mensaje</i>"]
+```
+
+- **Los campos de la petición son las variables de la plantilla.** `system.j2` tiene un bloque condicional por `project_type`, otro por `output_format` y otro por `detail_level`; el usuario elige entre opciones cerradas y el prompt lo escribe el servicio.
+- **La descripción solo viaja en el mensaje `user`.** El mensaje `system` no la contiene, así que es idéntico para todas las peticiones con las mismas tres elecciones, y el proveedor puede cachear ese prefijo.
+- **Los ejemplos se escriben en el formato pedido.** `examples.j2` recorre `examples.json` y pinta cada estimación como tabla de fases, lista numerada o prosa, según `output_format`. Si los ejemplos fueran siempre una lista y las instrucciones pidieran una tabla, el modelo mezclaría los dos formatos. Costes y totales se calculan a partir de las horas y la tarifa de cada tarea.
+- **`StrictUndefined`.** Una variable mal escrita en una plantilla hace fallar el render; no deja un hueco en el prompt.
+- **Una versión es una carpeta y no se edita una vez en uso.** Cambiar el prompt es crear `v2/` al lado de `v1/`. Cada versión se carga desde su propia carpeta, así que sus plantillas se incluyen por nombre (`{% include "examples.j2" %}`) y copiar la carpeta no obliga a tocar rutas. Una versión que no existe es un error que nombra las que sí.
+- **Cada render deja un evento `prompt_rendered` en el log**, con la versión y una huella (los 12 primeros caracteres del SHA-256) del mensaje `system` y del `user`: sirve para saber qué prompt exacto produjo una respuesta sin volcar el prompt al log.
+
+Los tests de `tests/prompts/` comprueban el render, no al modelo: que la descripción queda dentro de su bloque, que cada elección añade su instrucción y solo la suya, que las 36 combinaciones renderizan sin dejar huecos y que los ejemplos usan las tarifas que da el prompt. Corren en menos de un segundo y no llaman a ninguna API. No dicen si el prompt produce buenas estimaciones: eso solo se sabe evaluando respuestas reales.
+
 ### Coste y presupuesto diario
 
 Cada respuesta lleva `cost_usd`: el coste en USD de la petición, en `/estimate` y en el evento `done` del stream. Se calcula después de la llamada, con los tokens de entrada y de salida que informa el proveedor y una tabla de precios por millón de tokens (`app/services/costs.py`). Con `two_phase` incluye también la llamada de extracción, y si respondió el modelo de respaldo se usa su precio. No se cuentan tokens antes de llamar al modelo.
@@ -553,6 +588,9 @@ estimador-cag/
 │   │   └── estimations.py   # Endpoints HTTP
 │   ├── schemas/
 │   │   └── estimation.py    # Schemas de request y response
+│   ├── prompts/
+│   │   ├── loader.py        # Renderiza las plantillas de una versión (Jinja2)
+│   │   └── estimation/v1/   # Plantillas y ejemplos de la versión 1 del prompt de estimación
 │   ├── services/
 │   │   ├── llm_service.py   # Construcción del prompt y orquestación de una estimación (completa o en streaming)
 │   │   ├── llm_wrapper.py   # Única puerta a los modelos (LiteLLM): cache, reintentos, timeout y modelo de respaldo
