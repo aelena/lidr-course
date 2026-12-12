@@ -136,7 +136,7 @@ def test_a_call_sends_the_prompt_the_limits_and_the_key_of_its_provider(
     ]
     assert (completion.text, completion.finish_reason) == ("Hola", "stop")
     assert (completion.input_tokens, completion.output_tokens) == (800, 90)
-    assert completion.model == "gpt-4o-mini"
+    assert (completion.model, completion.cache_hit) == ("gpt-4o-mini", False)
 
 
 def test_reasoning_effort_is_not_sent_unless_asked(litellm_calls):

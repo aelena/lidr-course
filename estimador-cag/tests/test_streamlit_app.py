@@ -31,6 +31,7 @@ RESULT = {
     "latency_ms": 4200,
     "first_token_ms": 600,
     "cost_usd": 0.000174,
+    "cache_hit": False,
     "extracted_requirements": None,
 }
 
@@ -248,6 +249,22 @@ def test_a_call_to_a_model_without_a_price_shows_no_cost(app, monkeypatch):
     _ask(app, "El cliente quiere un inventario")
 
     assert _metrics(app)["Coste"] == "sin precio"
+
+
+def test_an_answer_from_the_cache_is_marked_in_the_sidebar(app, monkeypatch):
+    stream = FakeStream()
+    monkeypatch.setattr(estimations, "stream_estimation", lambda messages, opts=None: stream)
+    monkeypatch.setitem(RESULT, "cache_hit", True)
+
+    _ask(app, "El cliente quiere un inventario")
+
+    assert any("cache" in note.value for note in app.sidebar.info)
+
+
+def test_an_answer_from_the_model_has_no_cache_mark(app, conversations):
+    _ask(app, "El cliente quiere un inventario")
+
+    assert len(app.sidebar.info) == 0
 
 
 # --- sidebar: the day's spend --------------------------------------------------

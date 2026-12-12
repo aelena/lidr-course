@@ -14,11 +14,12 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 - Panel lateral de solo lectura con el system prompt, las estimaciones de ejemplo inyectadas, las métricas y el coste de la última llamada, y el gasto del día.
 - Endpoint `POST /api/v1/estimate` que recibe una transcripción y devuelve la estimación en markdown.
 - Una sola capa de acceso a los modelos, sobre [LiteLLM](https://docs.litellm.ai/): cambiar de proveedor es cambiar la configuración, con reintentos, tiempo máximo y un modelo de respaldo que responde cuando el principal falla.
+- Cache de respuestas en Redis: una pregunta idéntica a otra ya contestada se responde al instante, sin llamar al modelo y sin coste.
 - Tres formas de tratar una transcripción con ruido: enviarla tal cual, dar instrucciones de limpieza en el prompt, o extraer antes los requisitos con una primera llamada.
 - Validación opcional de cada estimación: estructura, sumas de horas y costes, y respuestas cortadas.
 - Endpoint `POST /api/v1/estimate/stream`, que envía la estimación por Server-Sent Events según la escribe el modelo.
 - Ejemplos de contexto en JSON (`app/context/examples.json`), fáciles de ampliar sin tocar código.
-- Coste en USD de cada llamada, calculado con los tokens que informa el proveedor, y gasto acumulado del día en `GET /api/v1/usage`.
+- Coste en USD de cada llamada, calculado con los tokens que informa el proveedor, y gasto acumulado del día en `GET /api/v1/usage`, compartido en Redis entre procesos y reinicios.
 - Presupuesto diario global, que al agotarse bloquea las llamadas o solo avisa, según la configuración, y aviso en el log cuando una respuesta sale cara.
 - Errores en formato Problem Details (RFC 9457), iguales en todos los endpoints.
 - Configuración validada al arrancar con `pydantic-settings`.
@@ -26,7 +27,7 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 
 ## Arquitectura CAG
 
-El "cache" de CAG es el mensaje de sistema: instrucciones y ejemplos definidos en código, que se ensamblan igual en cada llamada.
+El "cache" de CAG es el mensaje de sistema: instrucciones y ejemplos definidos en código, que se ensamblan igual en cada llamada. No es la [cache de respuestas](#cache-de-respuestas) en Redis, que guarda lo que el modelo contestó.
 
 ```mermaid
 flowchart TB
@@ -44,7 +45,7 @@ flowchart TB
         direction LR
         U["<b>⑤ Petición del usuario</b><br/><i>app/schemas/estimation.py</i><br/>transcription<br/>preprocessing<br/>EstimationRequest<br/><i>solo esto cambia entre llamadas</i>"]
         M["<b>⑥ llm_wrapper.complete() · stream()</b><br/><i>app/services/llm_wrapper.py</i><br/>messages = [<br/>role: system → content: ⟨ cache ⟩<br/>role: user → content: ⟨ transcription ⟩<br/>]"]
-        L["<b>⑦ Llamada al modelo</b><br/><i>LiteLLM → proveedor</i><br/>LLM_MODEL y, si falla,<br/>LLM_FALLBACK_MODEL"]
+        L["<b>⑦ Llamada al modelo</b><br/><i>LiteLLM → proveedor</i><br/>LLM_MODEL y, si falla,<br/>LLM_FALLBACK_MODEL<br/><i>solo si la pregunta<br/>no está en Redis</i>"]
         R["<b>⑧ Respuesta estructurada</b><br/>EstimationResponse"]
         U --> M
         M --> L
@@ -95,7 +96,8 @@ flowchart TB
     subgraph SERVICE["SERVICE LAYER"]
         direction LR
         LLM["<i>app/services/llm_service.py</i><br/><b>generate_estimation() · build_system_prompt()</b><br/><i>build del prompt · preprocesado · coste y métricas de la petición</i>"]
-        WRAPPER["<i>app/services/llm_wrapper.py</i><br/><b>complete() · stream()</b><br/><i>única puerta a los modelos: reintentos · timeout · modelo de respaldo · log llm_call</i>"]
+        WRAPPER["<i>app/services/llm_wrapper.py</i><br/><b>complete() · stream()</b><br/><i>única puerta a los modelos: cache · reintentos · timeout · modelo de respaldo · log llm_call</i>"]
+        BUDGET["<i>app/services/budget.py</i><br/><b>check_budget() · record_spend()</b><br/><i>gasto del día y presupuesto diario</i>"]
     end
 
     subgraph CONTEXT["CONTEXT"]
@@ -107,13 +109,17 @@ flowchart TB
     end
 
     EXTERNAL["<b>EXTERNAL · LiteLLM → OpenAI / Anthropic / …</b><br/>LLM_MODEL<br/>LLM_FALLBACK_MODEL si el principal falla<br/><i>coste · latencia</i>"]
+    REDIS[("<b>REDIS</b> · opcional<br/><i>app/services/cache.py · redis_client.py</i><br/>estimation:⟨hash⟩ → respuesta<br/>spend:⟨día⟩ → gasto")]
 
     CLIENT --> ROUTER
     ROUTER -. valida con .- SCHEMAS
     ROUTER --> LLM
     EXAMPLES --> LLM
     LLM --> WRAPPER
-    WRAPPER --> EXTERNAL
+    LLM --> BUDGET
+    WRAPPER -- "① ¿ya contestada?" --> REDIS
+    WRAPPER -- "② si no" --> EXTERNAL
+    BUDGET --> REDIS
     ROUTER -- "si evaluate" --> EVAL
 
     classDef api stroke:#3b82f6,stroke-width:3px
@@ -121,8 +127,10 @@ flowchart TB
     classDef context stroke:#10b981,stroke-width:3px
     classDef validation stroke:#f59e0b,stroke-width:3px
     classDef external stroke:#ef4444,stroke-width:3px
+    classDef store stroke:#22d3ee,stroke-width:3px
     class ROUTER,SCHEMAS api
-    class LLM,WRAPPER service
+    class LLM,WRAPPER,BUDGET service
+    class REDIS store
     class EXAMPLES context
     class EVAL validation
     class EXTERNAL external
@@ -133,6 +141,7 @@ flowchart TB
 - Python 3.14 o superior
 - [uv](https://docs.astral.sh/uv/)
 - Una API key de OpenAI o de Anthropic
+- Opcional: Redis, para la cache de respuestas y para que el gasto del día sobreviva a un reinicio. El `docker-compose.yml` del proyecto arranca uno con Docker
 
 ## Instalación
 
@@ -159,6 +168,8 @@ cp .env.example .env
 | `LLM_FALLBACK_MODEL` | Modelo de respaldo, que responde cuando `LLM_MODEL` falla. Con el nombre que le da LiteLLM: `gpt-4o`, `anthropic/claude-haiku-4-5`. Ver [Proveedores, reintentos y modelo de respaldo](#proveedores-reintentos-y-modelo-de-respaldo) | Sin valor: no hay respaldo |
 | `LLM_TIMEOUT_SECONDS` | Segundos que se espera a un modelo antes de dar la llamada por fallida | `30` |
 | `LLM_RETRIES` | Reintentos de una llamada fallida antes de pasar al modelo de respaldo | `2` |
+| `REDIS_URL` | Dirección de Redis (`redis://127.0.0.1:6379/0`), donde viven la cache de respuestas y el gasto del día. Ver [Cache de respuestas](#cache-de-respuestas) | Sin valor: no hay cache y el gasto se cuenta en memoria |
+| `CACHE_TTL_SECONDS` | Segundos que una respuesta guardada se sirve desde la cache antes de volver a preguntar al modelo | `86400` (un día) |
 | `APP_ENV` | Entorno de ejecución | `development` |
 | `LOG_LEVEL` | Nivel de logging (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) | `DEBUG` |
 | `DAILY_BUDGET_USD` | Presupuesto diario en USD para todo el servicio. Ver [Coste y presupuesto diario](#coste-y-presupuesto-diario) | Sin valor: no hay presupuesto |
@@ -184,6 +195,7 @@ flowchart LR
     S -- "HTTP · SSE<br/>POST /api/v1/estimate/stream<br/>GET /api/v1/context<br/>GET /api/v1/usage" --> A["<b>API</b><br/>FastAPI · app/<br/><i>prompt CAG, API key, validación</i>"]
     C["curl · Swagger · otros clientes"] --> A
     A -- "LiteLLM" --> L["OpenAI / Anthropic / …"]
+    A -. "opcional" .-> R[("Redis<br/><i>cache de respuestas<br/>gasto del día</i>")]
 ```
 
 Todo lo que llega al modelo pasa por la API. Así, lo que la API añada (reintentos, cambio de proveedor, cache, control de coste) vale para cualquier cliente, incluido el chat.
@@ -196,6 +208,12 @@ uv run streamlit run streamlit_app.py
 ```
 
 La API queda en `http://127.0.0.1:8000` (documentación en `/docs`) y el chat en `http://localhost:8501`.
+
+Para tener cache de respuestas, arranca antes Redis y dile a la API dónde está, con `REDIS_URL=redis://127.0.0.1:6379/0` en `.env`:
+
+```bash
+docker compose up -d
+```
 
 ### Interfaz de chat
 
@@ -215,7 +233,7 @@ La barra lateral (se pliega con la flecha de su esquina) muestra, sin permitir e
 
 | Sección | Contenido |
 |---|---|
-| Última llamada | Modelo y proveedor, tokens de entrada, tokens de salida, tiempo de respuesta total, tiempo hasta el primer token y coste en USD. Llegan en el evento `done` del stream y se actualizan al terminar cada respuesta |
+| Última llamada | Modelo y proveedor, un aviso si la respuesta salió de la cache, tokens de entrada, tokens de salida, tiempo de respuesta total, tiempo hasta el primer token y coste en USD. Llegan en el evento `done` del stream y se actualizan al terminar cada respuesta |
 | Gasto de hoy | Lo que la API lleva gastado en el día UTC y, si hay presupuesto diario, el presupuesto y una barra con la parte consumida. Lo informa `GET /api/v1/usage` y se actualiza al terminar cada respuesta |
 | System prompt | El mensaje de sistema completo que la API envía en cada llamada. Lo informa `GET /api/v1/context` |
 | Contexto estático inyectado | Las estimaciones anteriores que viajan dentro del system prompt (3 por defecto), cada una con el resumen de su reunión, sus horas y su coste |
@@ -245,12 +263,13 @@ Respuesta:
   "output_tokens": 122,
   "latency_ms": 3850,
   "cost_usd": 0.00022515,
+  "cache_hit": false,
   "extracted_requirements": null,
   "validation": null
 }
 ```
 
-`estimation` es el markdown tal como lo escribe el modelo. `total_hours` no sale del modelo: se suma en código a partir de las tareas del desglose, y es `null` si no se pudo leer ninguna. `cost_usd` tampoco sale del modelo: se calcula con los tokens de la respuesta y una tabla de precios (ver [Coste y presupuesto diario](#coste-y-presupuesto-diario)).
+`estimation` es el markdown tal como lo escribe el modelo. `total_hours` no sale del modelo: se suma en código a partir de las tareas del desglose, y es `null` si no se pudo leer ninguna. `cost_usd` tampoco sale del modelo: se calcula con los tokens de la respuesta y una tabla de precios (ver [Coste y presupuesto diario](#coste-y-presupuesto-diario)). `cache_hit` es `true` cuando la estimación salió de la [cache de respuestas](#cache-de-respuestas): entonces no hay tokens ni coste.
 
 Solo `transcription` es obligatorio. El resto de campos del cuerpo ajustan cómo se construye el prompt y cómo se llama al modelo:
 
@@ -356,7 +375,7 @@ event: token
 data: "ación: Landing Page\n\n"
 
 event: done
-data: {"model": "gpt-4o-mini", "provider": "openai", "finish_reason": "stop", "total_hours": 130.0, "input_tokens": 1118, "output_tokens": 405, "latency_ms": 4801, "extracted_requirements": null, "first_token_ms": 791, "cost_usd": 0.0004107, "validation": null}
+data: {"model": "gpt-4o-mini", "provider": "openai", "finish_reason": "stop", "total_hours": 130.0, "input_tokens": 1118, "output_tokens": 405, "latency_ms": 4801, "extracted_requirements": null, "first_token_ms": 791, "cost_usd": 0.0004107, "cache_hit": false, "validation": null}
 ```
 
 El `data` de cada evento es JSON:
@@ -398,7 +417,7 @@ flowchart LR
     P -- "sigue fallando" --> F["<b>LLM_FALLBACK_MODEL</b><br/>mismos reintentos y timeout"]
     F -- "responde" --> OK
     F -- "falla también" --> E["502 · llm-provider-error"]
-    OK --> T["log <b>llm_call</b><br/><i>modelo · tokens · coste · latencia · fallback</i>"]
+    OK --> T["log <b>llm_call</b><br/><i>modelo · tokens · coste · latencia · fallback · cache_hit</i>"]
 ```
 
 - **Reintentos y tiempo máximo.** Una llamada que falla se reintenta hasta `LLM_RETRIES` veces, y cada intento espera como mucho `LLM_TIMEOUT_SECONDS`.
@@ -409,9 +428,43 @@ flowchart LR
 
 El proveedor de un modelo se lee de su nombre: el prefijo si lo lleva (`anthropic/…`, `gemini/…`), `anthropic` para los `claude-…`, `openai` para los `gpt-…`, y `LLM_PROVIDER` en otro caso. Las claves son `OPENAI_API_KEY` y `ANTHROPIC_API_KEY`; para otro proveedor habría que añadir su clave a `app/config.py`.
 
-Cada llamada deja en el log un evento `llm_call` con el modelo que respondió, el proveedor, si fue el respaldo, los tokens, el coste y la latencia; cada intento fallido deja un `llm_call_failed` con el tipo de error.
+Antes de todo esto, el wrapper mira si la pregunta ya está contestada en la [cache de respuestas](#cache-de-respuestas); si lo está, no se llama a ningún modelo.
+
+Cada llamada deja en el log un evento `llm_call` con el modelo que respondió, el proveedor, si fue el respaldo, si salió de la cache, los tokens, el coste y la latencia; cada intento fallido deja un `llm_call_failed` con el tipo de error.
 
 Comprobado contra OpenAI: llamada completa, streaming con tokens y `finish_reason` reales, `reasoning_effort` descartado por `gpt-4o-mini`, y respaldo forzado con un modelo principal que no existe. El respaldo hacia Anthropic llega al proveedor, pero no se ha visto completar una respuesta: la cuenta de prueba no tenía saldo.
+
+### Cache de respuestas
+
+Con `REDIS_URL` configurado, el wrapper guarda en Redis cada respuesta completa del modelo. Una pregunta idéntica a otra ya contestada se responde con lo guardado: no se llama al modelo, no hay tokens ni coste, y la respuesta llega en milisegundos en vez de en segundos.
+
+```mermaid
+flowchart LR
+    S["llm_service<br/><i>prompt + conversación</i>"] --> K["<b>Clave</b><br/>sha256 de system prompt +<br/>conversación + modelo +<br/>max_tokens + reasoning_effort"]
+    K --> Q{"¿está en<br/>Redis?"}
+    Q -- "sí · cache_hit" --> H["Respuesta guardada<br/><i>0 tokens · 0 USD · milisegundos</i>"]
+    Q -- "no" --> M["Modelo<br/><i>reintentos · respaldo</i>"]
+    M --> W{"¿completa?<br/>finish_reason = stop"}
+    W -- "sí" --> G["Se guarda<br/>CACHE_TTL_SECONDS"]
+    W -- "no" --> N["No se guarda"]
+    G --> R["Respuesta"]
+    N --> R
+    H --> R
+```
+
+- **Coincidencia exacta.** La clave es un hash de todo lo que se envía al modelo: el system prompt, la conversación entera, el modelo y los parámetros de generación. La misma transcripción con otra opción (`num_examples`, `preprocessing`, `model`) es otra pregunta, porque cambia el prompt o el modelo. No es una cache semántica: una coma de diferencia es otra clave.
+- **Nada que invalidar a mano.** Cambiar un ejemplo o una instrucción cambia el system prompt y, con él, todas las claves: las respuestas antiguas dejan de encontrarse y caducan solas.
+- **La conversación cuenta entera.** La misma pregunta de seguimiento ("¿y sin la app móvil?") en dos conversaciones distintas no comparte respuesta.
+- **Solo se guardan respuestas completas.** Una respuesta cortada por `max_tokens` o vacía no se guarda: la siguiente petición vuelve a preguntar al modelo.
+- **La cache vale para los dos endpoints.** `/estimate` y `/estimate/stream` comparten las claves. En streaming, una respuesta guardada llega en un solo evento `token`.
+- **Con `two_phase` se guardan las dos llamadas**, la de extracción y la de estimación, cada una con su clave.
+- **Una respuesta de la cache se reconoce**: `cache_hit` es `true`, `input_tokens` y `output_tokens` son `0` y `cost_usd` es `0.0`, así que no suma al gasto del día. La interfaz de chat lo avisa en el panel lateral, y el log lo recoge en `llm_call`.
+- **Caducidad.** Cada respuesta vive `CACHE_TTL_SECONDS` (un día por defecto). Para vaciar la cache antes: `docker compose exec redis redis-cli --scan --pattern "estimation:*"` lista las claves, y `FLUSHDB` lo borra todo, incluido el gasto del día.
+- **Redis es opcional y nunca rompe una petición.** Sin `REDIS_URL` no hay cache. Con Redis caído, cada consulta cuenta como fallo de cache, la escritura se descarta, la API avisa en el log (`cache_unavailable`) y la petición sigue su camino hacia el modelo, con medio segundo de espera como mucho.
+
+El `docker-compose.yml` arranca un Redis que solo escucha en esta máquina (`127.0.0.1:6379`) y guarda sus datos en un volumen. La API y el chat siguen ejecutándose con `uv`, fuera de Docker.
+
+La cache está comprobada con los tests, contra un Redis simulado en memoria (`fakeredis`). No se ha medido todavía contra un Redis real.
 
 ### Coste y presupuesto diario
 
@@ -425,7 +478,7 @@ Cada respuesta lleva `cost_usd`: el coste en USD de la petición, en `/estimate`
 
 Un nombre con fecha, como `gpt-4o-mini-2024-07-18` o `claude-haiku-4-5-20251001`, usa el precio de su modelo base.
 
-La API suma el coste de cada llamada al gasto del día. El día es UTC: el gasto vuelve a cero a las 00:00 UTC. Sobre ese gasto hay dos umbrales, los dos globales: se fijan en la configuración y ninguna petición puede cambiarlos.
+La API suma el coste de cada llamada al gasto del día. El día es UTC: el gasto vuelve a cero a las 00:00 UTC. Con `REDIS_URL` configurado, el gasto vive en Redis (clave `spend:⟨día⟩`): todos los procesos de la API comparten la misma cuenta y un reinicio no la pierde. Una respuesta servida desde la [cache](#cache-de-respuestas) cuesta cero y no suma. Sobre ese gasto hay dos umbrales, los dos globales: se fijan en la configuración y ninguna petición puede cambiarlos.
 
 | Umbral | Variable | Qué vigila | Qué pasa al superarlo |
 |---|---|---|---|
@@ -481,7 +534,8 @@ curl http://127.0.0.1:8000/api/v1/usage
 
 Límites de esta versión:
 
-- **El gasto se guarda en memoria.** Vuelve a cero al reiniciar la API (también con cada recarga de `--reload`) y cada proceso lleva su propia cuenta: con varios workers, cada uno tendría su presupuesto. Redis lo sustituirá; el gasto está detrás de una interfaz (`SpendStore`, en `app/services/budget.py`) para cambiar el almacén sin tocar a quien lo usa.
+- **Sin Redis, el gasto se guarda en memoria.** Vuelve a cero al reiniciar la API (también con cada recarga de `--reload`) y cada proceso lleva su propia cuenta: con varios workers, cada uno tendría su presupuesto.
+- **Con Redis caído, el presupuesto se afloja.** Mientras Redis no responde, la API avisa en el log (`spend_store_unavailable`) y cuenta el gasto en memoria desde cero, en lugar de rechazar las peticiones.
 - **La tabla de precios se mantiene a mano.** Los precios son los de la tabla de referencia del curso y no se han contrastado con los que publican hoy los proveedores. Si un proveedor cambia un precio, o se usa un modelo nuevo, hay que editar `PRICES` en `app/services/costs.py`.
 - **Un modelo que no está en la tabla no tiene coste.** Su `cost_usd` es `null`, la API lo avisa en el log (`model_price_unknown`) y la llamada no suma al gasto del día, así que el presupuesto no la ve.
 - **Solo cuentan las llamadas que acaban en una estimación.** Si el proveedor falla a mitad, o devuelve una respuesta vacía, la petición termina en error y sus tokens no se suman, aunque el proveedor los haya cobrado.
@@ -501,7 +555,9 @@ estimador-cag/
 │   │   └── estimation.py    # Schemas de request y response
 │   ├── services/
 │   │   ├── llm_service.py   # Construcción del prompt y orquestación de una estimación (completa o en streaming)
-│   │   ├── llm_wrapper.py   # Única puerta a los modelos (LiteLLM): reintentos, timeout y modelo de respaldo
+│   │   ├── llm_wrapper.py   # Única puerta a los modelos (LiteLLM): cache, reintentos, timeout y modelo de respaldo
+│   │   ├── cache.py         # Cache de respuestas en Redis: clave, lectura y escritura
+│   │   ├── redis_client.py  # Conexión a Redis que comparten la cache y el gasto del día
 │   │   ├── costs.py         # Tabla de precios y coste de una llamada
 │   │   ├── budget.py        # Gasto del día, presupuesto diario y aviso por respuesta cara
 │   │   └── evaluation.py    # Validación de la estructura de una estimación
@@ -511,6 +567,7 @@ estimador-cag/
 ├── docs/sesiones/            # Enunciado y criterios de aceptación de cada sesión
 ├── tests/
 ├── .env.example
+├── docker-compose.yml       # Redis para desarrollo local
 ├── ui/
 │   └── api_client.py        # Cliente HTTP de la API (SSE y Problem Details)
 ├── streamlit_app.py         # Interfaz de chat (Streamlit), cliente de la API

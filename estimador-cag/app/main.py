@@ -20,6 +20,7 @@ async def lifespan(app: FastAPI):
         provider=settings.llm_provider,
         model=settings.llm_model,
         fallback_model=settings.llm_fallback_model,
+        redis=settings.redis_url is not None,
     )
     yield
     log.info("application_shutdown")

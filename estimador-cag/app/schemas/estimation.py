@@ -142,6 +142,13 @@ class EstimationResponse(BaseModel):
             "null when the model is not in the table."
         ),
     )
+    cache_hit: bool = Field(
+        default=False,
+        description=(
+            "The estimation was served from the cache: no model was called, so the "
+            "request has no tokens and no cost."
+        ),
+    )
     extracted_requirements: str | None = Field(
         default=None,
         description="Requirements list from the first call of 'two_phase' preprocessing.",

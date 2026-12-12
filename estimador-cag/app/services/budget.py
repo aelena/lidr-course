@@ -2,8 +2,9 @@
 
 The budget is checked before calling the model, against what is already
 spent: the call that crosses the limit completes and the next one is stopped.
-Days are UTC. The spend lives behind `SpendStore`, so a shared store (Redis)
-can replace the in-memory one without touching the callers.
+Days are UTC. The spend lives behind `SpendStore`: in Redis when `REDIS_URL`
+is set, so every process shares one count that survives a restart, and in the
+memory of the process otherwise.
 """
 
 from datetime import UTC, date, datetime, timedelta
@@ -11,9 +12,11 @@ from functools import lru_cache
 from threading import Lock
 from typing import Any, Protocol
 
+import redis
 import structlog
 
 from app.config import get_settings
+from app.services.redis_client import get_redis
 
 log = structlog.get_logger()
 
@@ -47,10 +50,46 @@ class InMemorySpendStore:
             return self._spent.get(day, 0.0)
 
 
+class RedisSpendStore:
+    """Spend shared by every process of the service, and kept across restarts.
+
+    While Redis cannot be reached the spend is counted in memory, so a Redis
+    that is down loosens the budget instead of failing the requests.
+    """
+
+    KEY_PREFIX = "spend:"
+    # A day's key outlives its day by one more, then Redis drops it.
+    TTL_SECONDS = 2 * 86_400
+
+    def __init__(self, client: redis.Redis) -> None:
+        self._client, self._offline = client, InMemorySpendStore()
+
+    def add(self, day: date, amount_usd: float) -> float:
+        key = self.KEY_PREFIX + day.isoformat()
+        try:
+            total, _ = (
+                self._client.pipeline()
+                .incrbyfloat(key, amount_usd)
+                .expire(key, self.TTL_SECONDS)
+                .execute()
+            )
+        except redis.RedisError as error:
+            log.warning("spend_store_unavailable", operation="add", error=str(error))
+            return self._offline.add(day, amount_usd)
+        return float(total)
+
+    def spent(self, day: date) -> float:
+        try:
+            return float(self._client.get(self.KEY_PREFIX + day.isoformat()) or 0.0)
+        except redis.RedisError as error:
+            log.warning("spend_store_unavailable", operation="spent", error=str(error))
+            return self._offline.spent(day)
+
+
 @lru_cache
 def get_spend_store() -> SpendStore:
     """The store of the process; `get_spend_store.cache_clear()` starts a new one."""
-    return InMemorySpendStore()
+    return RedisSpendStore(client) if (client := get_redis()) else InMemorySpendStore()
 
 
 class BudgetExceededError(Exception):

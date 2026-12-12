@@ -7,21 +7,24 @@ never names one. On top of it, this module adds:
   own retries, within the timeout) is sent to `LLM_FALLBACK_MODEL`. A model
   chosen in the request has no fallback: whoever asks for a model gets that
   model or an error.
+- **Cache.** An exchange already answered is served from Redis without calling
+  anyone (`app.services.cache`).
 - **Trace.** Each exchange leaves one `llm_call` log event with the model that
-  answered, its tokens, cost and latency.
+  answered, its tokens, cost, latency and whether it came from the cache.
 
 `complete` answers in one piece; `stream` yields the text as it is written.
 """
 
 import time
 from collections.abc import Generator, Iterator, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from typing import Any
 
 import litellm
 import structlog
 
 from app.config import get_settings
+from app.services import cache
 from app.services.costs import call_cost
 
 log = structlog.get_logger()
@@ -40,13 +43,14 @@ COMPLETE = "stop"
 
 @dataclass(frozen=True)
 class Completion:
-    """One answer of a model."""
+    """One answer of a model. A cached answer spent nothing, so it carries no tokens."""
 
     text: str
     finish_reason: str
     input_tokens: int
     output_tokens: int
     model: str | None = None  # the model that answered; None = the one that was asked
+    cache_hit: bool = False
 
 
 class LLMServiceError(Exception):
@@ -130,6 +134,18 @@ def _request(
     }
 
 
+def _key(
+    model: str,
+    system: str,
+    messages: Sequence[Message],
+    max_tokens: int,
+    reasoning_effort: str | None,
+) -> str:
+    return cache.cache_key(
+        system, messages, model, max_tokens=max_tokens, reasoning_effort=reasoning_effort
+    )
+
+
 # ---------------------------------------------------------------------------
 # What comes back
 # ---------------------------------------------------------------------------
@@ -145,6 +161,22 @@ def _completion(text: str, finish_reason: str | None, usage: Any, model: str) ->
     )
 
 
+def _cached(key: str) -> Completion | None:
+    """A stored answer, as a completion that cost nothing."""
+    stored = cache.read(key)
+    return (
+        Completion(**{**stored, "input_tokens": 0, "output_tokens": 0, "cache_hit": True})
+        if stored
+        else None
+    )
+
+
+def _remember(key: str, completion: Completion) -> None:
+    """Only whole answers are worth repeating: a truncated one deserves another try."""
+    if completion.finish_reason == COMPLETE and completion.text.strip():
+        cache.write(key, asdict(completion))
+
+
 def _trace(
     completion: Completion, t0: float, *, asked: str, streaming: bool, fallback: bool = False
 ) -> Completion:
@@ -155,6 +187,7 @@ def _trace(
         model=model,
         provider=provider_of(model),
         fallback=fallback,
+        cache_hit=completion.cache_hit,
         streaming=streaming,
         finish_reason=completion.finish_reason,
         input_tokens=completion.input_tokens,
@@ -166,7 +199,9 @@ def _trace(
 
 
 def completion_cost(completion: Completion, asked: str) -> float | None:
-    """Cost in USD of one answer; None for a model without a price."""
+    """Cost in USD of one answer: nothing from the cache, None for a model without a price."""
+    if completion.cache_hit:
+        return 0.0
     return call_cost(
         completion.model or bare_name(asked), completion.input_tokens, completion.output_tokens
     )
@@ -202,6 +237,10 @@ async def complete(
 ) -> Completion:
     """Answer one system + conversation exchange in one piece."""
     t0 = time.perf_counter()
+    key = _key(model, system, messages, max_tokens, reasoning_effort)
+    if hit := _cached(key):
+        return _trace(hit, t0, asked=model, streaming=False)
+
     targets, error = targets_for(model), None
     for target in targets:
         try:
@@ -215,6 +254,7 @@ async def complete(
         completion = _completion(
             choice.message.content or "", choice.finish_reason, response.usage, response.model
         )
+        _remember(key, completion)
         return _trace(
             completion, t0, asked=model, streaming=False, fallback=target is not targets[0]
         )
@@ -246,10 +286,15 @@ def stream(
 ) -> CompletionStream:
     """Stream one system + conversation exchange.
 
-    The fallback only steps in while
+    A cached answer arrives as a single delta. The fallback only steps in while
     nothing has been written: half an answer from one model is not continued by another.
     """
     t0 = time.perf_counter()
+    key = _key(model, system, messages, max_tokens, reasoning_effort)
+    if hit := _cached(key):
+        yield hit.text
+        return _trace(hit, t0, asked=model, streaming=True)
+
     targets, error = targets_for(model), None
     for target in targets:
         written = False
@@ -275,6 +320,7 @@ def stream(
             if written:
                 break
             continue
+        _remember(key, completion)
         return _trace(
             completion, t0, asked=model, streaming=True, fallback=target is not targets[0]
         )

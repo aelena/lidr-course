@@ -19,6 +19,7 @@ SUMMARY = {
     "output_tokens": 120,
     "latency_ms": 850,
     "cost_usd": 0.000207,
+    "cache_hit": False,
     "extracted_requirements": None,
     "first_token_ms": 300,
 }

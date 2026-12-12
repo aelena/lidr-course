@@ -3,12 +3,14 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
+from types import SimpleNamespace
 
 import pytest
+from redis import ConnectionError as RedisConnectionError
 
 from app.context.examples import ESTIMATION_EXAMPLES
 from app.services import budget, costs, llm_service
-from app.services.budget import BudgetExceededError, InMemorySpendStore
+from app.services.budget import BudgetExceededError, InMemorySpendStore, RedisSpendStore
 from app.services.llm_service import Completion, GenerationOptions
 
 BASIC = ESTIMATION_EXAMPLES[0]["estimation"]
@@ -103,6 +105,52 @@ def test_the_store_of_the_process_is_one_until_it_is_reset():
     assert budget.get_spend_store() is store
     budget.get_spend_store.cache_clear()
     assert budget.spent_today() == 0
+
+
+def test_without_redis_the_spend_lives_in_memory():
+    assert isinstance(budget.get_spend_store(), InMemorySpendStore)
+
+
+def test_with_redis_the_spend_lives_in_redis(redis):
+    budget.record_spend(0.25)
+
+    assert isinstance(budget.get_spend_store(), RedisSpendStore)
+    assert float(redis.get(f"spend:{budget.today().isoformat()}")) == 0.25
+
+
+def test_the_redis_store_adds_up_the_spend_of_a_day(redis):
+    store, day = RedisSpendStore(redis), date(2026, 12, 1)
+
+    assert store.spent(day) == 0
+    assert store.add(day, 0.25) == 0.25
+    assert store.add(day, 0.50) == 0.75
+    assert store.spent(date(2026, 12, 2)) == 0
+
+
+def test_two_processes_share_the_spend_and_a_restart_keeps_it(redis):
+    day = date(2026, 12, 1)
+    RedisSpendStore(redis).add(day, 0.25)
+
+    assert RedisSpendStore(redis).add(day, 0.50) == 0.75
+    assert RedisSpendStore(redis).spent(day) == 0.75
+
+
+def test_the_spend_of_a_day_expires_from_redis(redis):
+    RedisSpendStore(redis).add(date(2026, 12, 1), 0.25)
+
+    assert 0 < redis.ttl("spend:2026-12-01") <= RedisSpendStore.TTL_SECONDS
+
+
+def test_with_redis_down_the_spend_is_counted_in_memory(warnings):
+    def down(*args, **kwargs):
+        raise RedisConnectionError("connection refused")
+
+    store, day = RedisSpendStore(SimpleNamespace(pipeline=down, get=down)), date(2026, 12, 1)
+
+    assert store.add(day, 0.25) == 0.25
+    assert store.add(day, 0.50) == 0.75
+    assert store.spent(day) == 0.75
+    assert {event for event, _ in warnings} == {"spend_store_unavailable"}
 
 
 def test_the_day_ends_at_utc_midnight():

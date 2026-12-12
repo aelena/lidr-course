@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     llm_fallback_model: str | None = None
     llm_timeout_seconds: float = Field(default=30, gt=0)
     llm_retries: int = Field(default=2, ge=0)
+    # Redis holds the answer cache and the daily spend. None = no cache, spend in memory.
+    redis_url: str | None = None
+    cache_ttl_seconds: int = Field(default=86_400, gt=0)
     app_env: str = "development"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "DEBUG"
     # Spending thresholds, global to the service; None switches a threshold off.
@@ -32,7 +35,9 @@ class Settings(BaseSettings):
     budget_action: Literal["block", "warn"] = "block"
     cost_alert_usd: float | None = Field(default=None, ge=0)
 
-    @field_validator("daily_budget_usd", "cost_alert_usd", "llm_fallback_model", mode="before")
+    @field_validator(
+        "daily_budget_usd", "cost_alert_usd", "llm_fallback_model", "redis_url", mode="before"
+    )
     @classmethod
     def blank_means_unset(cls, value: object) -> object:
         """`DAILY_BUDGET_USD=` in .env is the same as leaving the variable out."""

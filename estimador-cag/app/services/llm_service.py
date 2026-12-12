@@ -1,7 +1,7 @@
 """Builds the CAG prompt and asks the model for an estimation.
 
 The calls themselves go through `app.services.llm_wrapper`, which knows about
-providers and fallback; this module knows about estimations.
+providers, fallback and cache; this module knows about estimations.
 
 The model writes the estimation as markdown. `app.services.evaluation` reads
 that markdown back to total the hours and to check its structure.
@@ -236,6 +236,7 @@ def _build_result(
         "output_tokens": sum(call.output_tokens for call in calls),
         "latency_ms": round((time.perf_counter() - t0) * 1000),
         "cost_usd": _total_cost(calls, asked),
+        "cache_hit": completion.cache_hit,
         "extracted_requirements": _requirements(extraction),
         **extra,
     }

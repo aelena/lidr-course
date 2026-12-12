@@ -64,6 +64,8 @@ def show_metrics(panel: DeltaGenerator, context: dict[str, Any], call: dict[str,
             st.caption("Todavía no se ha llamado al modelo en esta sesión.")
             return
         st.markdown(f"**Modelo:** `{call['model']}` ({call['provider']})")
+        if call.get("cache_hit"):
+            st.info("Servida desde la cache: no se ha llamado al modelo.")
         left, right = st.columns(2)
         left.metric("Tokens de entrada", thousands(call["input_tokens"]))
         right.metric("Tokens de salida", thousands(call["output_tokens"]))
