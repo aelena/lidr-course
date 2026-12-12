@@ -10,7 +10,9 @@ from app.prompts import loader
 from app.prompts.loader import UnknownPromptVersionError, load_examples, render_estimation_prompt
 from app.schemas.estimation import DetailLevel, OutputFormat, ProjectType
 
-from .conftest import DESCRIPTION
+from tests.conftest import BODY
+
+DESCRIPTION = BODY["description"]
 
 # The instruction each choice adds to the system message, and no other choice does.
 LAYOUT_KEYWORD = {layout: f'"{layout.value}" layout' for layout in OutputFormat}
@@ -44,6 +46,7 @@ def test_the_description_travels_verbatim_inside_its_block(user):
 
 def test_the_user_message_names_the_project_type(user):
     assert "Project type: data pipeline." in user(project_type="data_pipeline")
+    assert "Project type: mobile app." in user()
 
 
 def test_a_description_is_never_read_as_a_template(user):

@@ -6,12 +6,13 @@ from types import SimpleNamespace
 import pytest
 from redis import ConnectionError as RedisConnectionError
 
-from app.context.examples import ESTIMATION_EXAMPLES
+from app.schemas.estimation import EstimationRequest
 from app.services import budget, cache, llm_service, llm_wrapper
 from app.services.cache import cache_key
-from app.services.llm_service import GenerationOptions, stream_estimation
+from app.services.llm_service import stream_estimation
+from tests.conftest import ANSWER as BASIC
+from tests.conftest import BODY
 
-BASIC = ESTIMATION_EXAMPLES[0]["estimation"]
 QUESTION = [{"role": "user", "content": "Una reunión"}]
 FOLLOW_UP = [
     *QUESTION,
@@ -116,12 +117,12 @@ def model_calls(monkeypatch):
     return SimpleNamespace(calls=calls, answer=answer)
 
 
-def _generate(transcription="Una reunión", options=None) -> dict:
-    return asyncio.run(llm_service.generate_estimation(transcription, options))
+def _generate(**fields) -> dict:
+    return asyncio.run(llm_service.generate_estimation(EstimationRequest(**{**BODY, **fields})))
 
 
-def _stream(messages=QUESTION, options=None) -> tuple[list[str], dict]:
-    stream = stream_estimation(messages, options)
+def _stream(**fields) -> tuple[list[str], dict]:
+    stream = stream_estimation(EstimationRequest(**{**BODY, **fields}))
     return list(stream), stream.result
 
 
@@ -130,7 +131,7 @@ def test_the_second_identical_request_does_not_call_the_model(redis, model_calls
 
     assert len(model_calls.calls) == 1
     assert (first["cache_hit"], second["cache_hit"]) == (False, True)
-    assert second["estimation"] == first["estimation"]
+    assert second["text"] == first["text"]
     assert (second["model"], second["finish_reason"]) == ("gpt-4o-mini", "stop")
 
 
@@ -141,17 +142,22 @@ def test_a_cached_answer_has_no_tokens_and_costs_nothing(redis, model_calls):
     assert budget.spent_today() == first["cost_usd"]
 
 
-def test_a_different_transcription_calls_the_model_again(redis, model_calls):
-    _generate("Una reunión")
-    other = _generate("Otra reunión")
+def test_a_different_description_calls_the_model_again(redis, model_calls):
+    _generate()
+    other = _generate(description="Una intranet para gestionar las vacaciones de la plantilla.")
 
     assert len(model_calls.calls) == 2
     assert other["cache_hit"] is False
 
 
-def test_a_change_of_options_calls_the_model_again(redis, model_calls):
+@pytest.mark.parametrize(
+    "choice",
+    [{"project_type": "web_saas"}, {"detail_level": "detailed"}, {"output_format": "narrative"}],
+    ids=lambda choice: next(iter(choice)),
+)
+def test_a_change_of_any_choice_calls_the_model_again(redis, model_calls, choice):
     _generate()
-    other = _generate(options=GenerationOptions(num_examples=1))
+    other = _generate(**choice)
 
     assert len(model_calls.calls) == 2
     assert other["cache_hit"] is False
@@ -185,26 +191,6 @@ def test_the_endpoint_and_the_stream_share_the_cache(redis, model_calls):
     assert streamed["cache_hit"] is True
 
 
-def test_a_follow_up_is_cached_with_its_conversation(redis, model_calls):
-    _stream(FOLLOW_UP)
-    other_conversation = [QUESTION[0], {"role": "assistant", "content": "Otra"}, FOLLOW_UP[-1]]
-    _, other = _stream(other_conversation)
-    _, same = _stream(FOLLOW_UP)
-
-    assert len(model_calls.calls) == 2
-    assert (other["cache_hit"], same["cache_hit"]) == (False, True)
-
-
-def test_two_phase_caches_the_extraction_and_the_estimation(redis, model_calls):
-    options = GenerationOptions(preprocessing="two_phase")
-
-    _generate(options=options)
-    second = _generate(options=options)
-
-    assert len(model_calls.calls) == 2
-    assert (second["cache_hit"], second["cost_usd"]) == (True, 0.0)
-
-
 def test_without_redis_every_request_calls_the_model(model_calls):
     _generate()
     second = _generate()
@@ -214,8 +200,8 @@ def test_without_redis_every_request_calls_the_model(model_calls):
 
 
 def test_the_endpoint_reports_the_cache_hit(client, redis, model_calls):
-    client.post("/api/v1/estimate", json={"transcription": "Una reunión"})
-    response = client.post("/api/v1/estimate", json={"transcription": "Una reunión"})
+    client.post("/api/v1/estimate", json=BODY)
+    response = client.post("/api/v1/estimate", json=BODY)
 
     assert response.json()["cache_hit"] is True
     assert len(model_calls.calls) == 1

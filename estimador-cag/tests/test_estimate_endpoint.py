@@ -1,136 +1,222 @@
+"""POST /estimate: a typed request in, the estimation and the prompt version out."""
+
 import pytest
 
-from app.context.examples import ESTIMATION_EXAMPLES
+from app.prompts.loader import render_estimation_prompt
 from app.routers import estimations
-from app.services.llm_service import GenerationOptions, LLMServiceError, build_system_prompt
+from app.services import llm_service
+from app.services.llm_service import Completion, LLMServiceError
+from tests.conftest import ANSWER, BODY
 
 URL = "/api/v1/estimate"
-EXAMPLE = ESTIMATION_EXAMPLES[0]
 RESULT = {
-    "estimation": EXAMPLE["estimation"],
+    "text": ANSWER,
+    "prompt_version": "v1",
     "model": "gpt-4o-mini",
     "provider": "openai",
     "finish_reason": "stop",
-    "total_hours": 175.0,
     "input_tokens": 900,
     "output_tokens": 120,
     "latency_ms": 850,
     "cost_usd": 0.000207,
     "cache_hit": False,
-    "extracted_requirements": None,
 }
 
 
 @pytest.fixture
 def generated(monkeypatch):
     """Replace the LLM service and record what the endpoint passed to it."""
-    calls = {}
+    calls = []
 
-    async def fake_generate(transcription, options):
-        calls["transcription"] = transcription
-        calls["options"] = options
+    async def fake_generate(request, version):
+        calls.append((request, version))
         return dict(RESULT)
 
     monkeypatch.setattr(estimations, "generate_estimation", fake_generate)
     return calls
 
 
-def test_returns_the_generated_estimation(client, generated):
-    response = client.post(URL, json={"transcription": EXAMPLE["meeting_summary"]})
+@pytest.fixture
+def model(monkeypatch):
+    """Run the real service, with the wrapper answering; records what reaches the model."""
+    calls = []
+
+    async def fake_complete(model, system, messages, *, max_tokens, reasoning_effort=None):
+        calls.append({"model": model, "system": system, "messages": messages})
+        return Completion(ANSWER, "stop", 900, 120)
+
+    monkeypatch.setattr(llm_service.llm_wrapper, "complete", fake_complete)
+    return calls
+
+
+# --- the contract ----------------------------------------------------------------
+
+
+def test_returns_the_estimation_and_the_version_of_its_prompt(client, generated, make_request):
+    response = client.post(URL, json=BODY)
 
     assert response.status_code == 200
-    assert response.json() == {**RESULT, "validation": None}
-    assert generated["transcription"] == EXAMPLE["meeting_summary"]
-    assert generated["options"] == GenerationOptions()
+    assert response.json() == RESULT
+    assert generated == [(make_request(), "v1")]
 
 
-def test_passes_the_generation_options_to_the_service(client, generated):
-    client.post(
-        URL,
-        json={
-            "transcription": "Una reunión",
-            "preprocessing": "two_phase",
-            "example_format": "json",
-            "num_examples": 1,
-            "use_examples": False,
-            "model": "gpt-4o",
-            "max_tokens": 2000,
-            "reasoning_effort": "high",
-        },
-    )
+@pytest.mark.parametrize("field", BODY)
+def test_every_field_of_the_request_is_required(client, generated, field):
+    response = client.post(URL, json={key: value for key, value in BODY.items() if key != field})
 
-    assert generated["options"] == GenerationOptions(
-        preprocessing="two_phase",
-        example_format="json",
-        num_examples=1,
-        use_examples=False,
-        model="gpt-4o",
-        max_tokens=2000,
-        reasoning_effort="high",
-    )
-
-
-def test_includes_the_validation_when_asked(client, generated):
-    response = client.post(URL, json={"transcription": "Una reunión", "evaluate": True})
-
-    validation = response.json()["validation"]
-    assert validation["is_valid"] is True
-    assert validation["task_count"] == 5
-    assert validation["issues"] == []
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["pointer"] == f"/{field}"
+    assert generated == []
 
 
 @pytest.mark.parametrize(
-    "body",
+    "invalid",
     [
-        {},
-        {"transcription": ""},
-        {"transcription": "   "},
-        {"transcription": 42},
-        {"transcription": "ok", "preprocessing": "magic"},
-        {"transcription": "ok", "example_format": "yaml"},
-        {"transcription": "ok", "num_examples": -1},
-        {"transcription": "ok", "max_tokens": 0},
-        {"transcription": "ok", "reasoning_effort": "extreme"},
+        {"description": "Muy corta"},
+        {"description": "x" * 2001},
+        {"description": " " * 50},
+        {"project_type": "MOBILE_APP"},
+        {"detail_level": "exhaustive"},
+        {"output_format": "json"},
     ],
+    ids=lambda invalid: f"{next(iter(invalid))}={str(next(iter(invalid.values())))[:12]!r}",
 )
-def test_rejects_invalid_requests(client, generated, body):
-    assert client.post(URL, json=body).status_code == 422
-    assert generated == {}
+def test_rejects_a_request_outside_the_contract(client, generated, invalid):
+    response = client.post(URL, json={**BODY, **invalid})
 
-
-def test_a_provider_failure_is_a_502_problem(client, monkeypatch):
-    async def failing_generate(transcription, options):
-        raise LLMServiceError("provider down")
-
-    monkeypatch.setattr(estimations, "generate_estimation", failing_generate)
-
-    response = client.post(URL, json={"transcription": "Una reunión"})
-
-    assert response.status_code == 502
-    assert response.headers["content-type"] == "application/problem+json"
-    assert response.json() == {
-        "type": "urn:estimador-cag:problem:llm-provider-error",
-        "title": "The LLM provider could not generate the estimation",
-        "status": 502,
-        "detail": "provider down",
-        "instance": URL,
-    }
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["pointer"] == f"/{next(iter(invalid))}"
+    assert generated == []
 
 
 def test_only_accepts_post(client):
     assert client.get(URL).status_code == 405
 
 
-def test_context_shows_the_default_system_prompt_and_its_examples(client):
-    response = client.get("/api/v1/context")
+def test_the_openapi_document_lists_the_choices_of_each_field(client):
+    schemas = client.get("/openapi.json").json()["components"]["schemas"]
+
+    assert schemas["ProjectType"]["enum"] == [
+        "mobile_app",
+        "web_saas",
+        "internal_tool",
+        "data_pipeline",
+    ]
+    assert schemas["DetailLevel"]["enum"] == ["summary", "medium", "detailed"]
+    assert schemas["OutputFormat"]["enum"] == ["phases_table", "line_items", "narrative"]
+    assert set(schemas["EstimationResponse"]["required"]) >= {"text", "prompt_version"}
+
+
+# --- what reaches the model --------------------------------------------------------
+
+
+def test_the_prompt_travels_as_a_system_and_a_user_message(client, model, make_request):
+    system, user = render_estimation_prompt(make_request())
+
+    response = client.post(URL, json=BODY)
 
     assert response.status_code == 200
-    body = response.json()
-    assert (body["provider"], body["model"]) == ("openai", "gpt-4o-mini")
-    assert body["system_prompt"] == build_system_prompt()
-    assert [example["estimation"] for example in body["examples"]] == [
-        example["estimation"] for example in ESTIMATION_EXAMPLES[:3]
+    assert model == [
+        {
+            "model": "gpt-4o-mini",
+            "system": system,
+            "messages": [{"role": "user", "content": user}],
+        }
     ]
-    assert body["examples"][0]["total_hours"] == 175
-    assert body["examples"][0]["total_cost_eur"] == 8850
-    assert all(example["estimation"] in body["system_prompt"] for example in body["examples"])
+
+
+def test_the_description_is_only_in_the_user_message(client, model):
+    client.post(URL, json=BODY)
+
+    (call,) = model
+    assert BODY["description"] not in call["system"]
+    assert BODY["description"] in call["messages"][0]["content"]
+
+
+def test_the_choices_of_the_request_shape_the_system_message(client, model):
+    client.post(URL, json={**BODY, "output_format": "narrative", "detail_level": "detailed"})
+
+    system = model[0]["system"]
+    assert '"narrative" layout' in system and "phases_table" not in system
+    assert "assumptions per phase" in system
+
+
+def test_the_response_reports_what_the_call_cost(client, model):
+    body = client.post(URL, json=BODY).json()
+
+    assert body["text"] == ANSWER
+    assert (body["model"], body["provider"], body["finish_reason"]) == ("gpt-4o-mini", "openai", "stop")
+    assert (body["input_tokens"], body["output_tokens"]) == (900, 120)
+    assert body["cost_usd"] == 0.000207
+    assert body["cache_hit"] is False
+
+
+def test_a_truncated_estimation_is_returned_with_its_finish_reason(client, monkeypatch):
+    async def truncated(model, system, messages, *, max_tokens, reasoning_effort=None):
+        return Completion(ANSWER[:80], "length", 900, 4096)
+
+    monkeypatch.setattr(llm_service.llm_wrapper, "complete", truncated)
+
+    response = client.post(URL, json=BODY)
+
+    assert response.status_code == 200
+    assert response.json()["finish_reason"] == "length"
+
+
+# --- failures ----------------------------------------------------------------------
+
+
+def test_a_provider_failure_is_a_502_problem(client, monkeypatch):
+    async def failing(request, version):
+        raise LLMServiceError("OpenAI request failed")
+
+    monkeypatch.setattr(estimations, "generate_estimation", failing)
+
+    response = client.post(URL, json=BODY)
+
+    assert response.status_code == 502
+    assert response.json()["type"] == "urn:estimador-cag:problem:llm-provider-error"
+    assert "OpenAI request failed" in response.json()["detail"]
+
+
+def test_an_empty_answer_is_a_provider_failure(client, monkeypatch):
+    async def empty(model, system, messages, *, max_tokens, reasoning_effort=None):
+        return Completion("  \n", "stop", 900, 0)
+
+    monkeypatch.setattr(llm_service.llm_wrapper, "complete", empty)
+
+    assert client.post(URL, json=BODY).status_code == 502
+
+
+# --- GET /context --------------------------------------------------------------------
+
+CONTEXT = "/api/v1/context"
+
+
+def test_the_context_shows_the_system_message_of_the_given_choices(client, make_request):
+    choices = {"project_type": "data_pipeline", "detail_level": "summary", "output_format": "narrative"}
+    system, _ = render_estimation_prompt(make_request(**choices))
+
+    body = client.get(CONTEXT, params=choices).json()
+
+    assert body["system_prompt"] == system
+    assert (body["prompt_version"], body["prompt_versions"][0]) == ("v1", "v1")
+    assert (body["provider"], body["model"]) == ("openai", "gpt-4o-mini")
+
+
+def test_the_context_has_default_choices_and_lists_the_examples(client):
+    body = client.get(CONTEXT).json()
+
+    assert '"phases_table" layout' in body["system_prompt"]
+    assert body["examples"][0] == {
+        "title": "Plataforma de Gestión de Inventario",
+        "description": body["examples"][0]["description"],
+        "total_hours": 175,
+        "total_cost_eur": 8850,
+    }
+    assert all(example["description"] in body["system_prompt"] for example in body["examples"])
+
+
+def test_the_context_calls_no_model(client, model):
+    assert client.get(CONTEXT).status_code == 200
+    assert model == []

@@ -1,8 +1,8 @@
-"""HTTP client of the estimator API, for the chat interface.
+"""HTTP client of the estimator API, for the form interface.
 
 The interface never talks to the LLM: every call goes through the API, so
 whatever the API adds (provider fallback, cache, cost tracking) applies to the
-chat too. This module knows the API only through HTTP; it imports nothing
+form too. This module knows the API only through HTTP; it imports nothing
 from `app`.
 """
 
@@ -19,7 +19,40 @@ CONTEXT_PATH = "/api/v1/context"
 USAGE_PATH = "/api/v1/usage"
 STREAM_PATH = "/api/v1/estimate/stream"
 
-Message = dict[str, str]
+# The contract of a request, as the API defines it (`app/schemas/estimation.py`):
+# the values travel in the JSON; the labels are what the form shows.
+PROJECT_TYPES = {
+    "web_saas": "Producto web (SaaS)",
+    "mobile_app": "App móvil",
+    "internal_tool": "Herramienta interna",
+    "data_pipeline": "Pipeline de datos",
+}
+DETAIL_LEVELS = {"summary": "Resumen", "medium": "Medio", "detailed": "Detallado"}
+OUTPUT_FORMATS = {
+    "phases_table": "Tabla de fases",
+    "line_items": "Lista de partidas",
+    "narrative": "Texto narrativo",
+}
+DESCRIPTION_LENGTH = (20, 2000)
+
+EstimationRequest = dict[str, str]
+
+
+def estimation_request(
+    description: str, project_type: str, detail_level: str, output_format: str
+) -> EstimationRequest:
+    """The body of a request, from what the form holds."""
+    return {
+        "description": description.strip(),
+        "project_type": project_type,
+        "detail_level": detail_level,
+        "output_format": output_format,
+    }
+
+
+def choices_of(request: EstimationRequest) -> dict[str, str]:
+    """The three choices of a request: all that the system message depends on."""
+    return {key: value for key, value in request.items() if key != "description"}
 
 
 class ApiError(Exception):
@@ -58,18 +91,21 @@ def _raise_for_problem(response: httpx.Response) -> None:
     raise ApiError(describe_problem(problem))
 
 
-def _get(client: httpx.Client, path: str) -> dict[str, Any]:
+def _get(client: httpx.Client, path: str, **params: str) -> dict[str, Any]:
     try:
-        response = client.get(path)
+        response = client.get(path, params=params)
     except httpx.HTTPError as error:
         raise _unreachable(client, error) from error
     _raise_for_problem(response)
     return response.json()
 
 
-def fetch_context(client: httpx.Client) -> dict[str, Any]:
-    """The system prompt, the injected examples and the model of a default request."""
-    return _get(client, CONTEXT_PATH)
+def fetch_context(client: httpx.Client, **choices: str) -> dict[str, Any]:
+    """The system message, its examples and the model of a request with these choices.
+
+    Without choices, those of the API's default request.
+    """
+    return _get(client, CONTEXT_PATH, **choices)
 
 
 def fetch_usage(client: httpx.Client) -> dict[str, Any]:
@@ -94,12 +130,11 @@ class EstimationStream:
     """The text of an estimation as the API streams it.
 
     Once iterated to the end, `result` holds the metrics of the call
-    (model, tokens, times). Nothing is sent until iteration starts.
+    (prompt version, model, tokens, times). Nothing is sent until iteration starts.
     """
 
-    def __init__(self, client: httpx.Client, transcription: str, history: list[Message]) -> None:
-        self._client = client
-        self._body = {"transcription": transcription, "history": history}
+    def __init__(self, client: httpx.Client, request: EstimationRequest) -> None:
+        self._client, self._body = client, request
         self.result: dict[str, Any] | None = None
 
     def __iter__(self) -> Iterator[str]:

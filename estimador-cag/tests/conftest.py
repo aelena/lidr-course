@@ -19,12 +19,40 @@ from fastapi.testclient import TestClient
 
 from app.config import get_settings
 from app.main import app
+from app.schemas.estimation import EstimationRequest
 from app.services import budget, cache
+
+# A request as a client sends it, and an estimation as a model could answer it.
+BODY = {
+    "description": "Una app para que los socios de un club de pádel reserven pista y paguen.",
+    "project_type": "mobile_app",
+    "detail_level": "medium",
+    "output_format": "phases_table",
+}
+ANSWER = """\
+## Estimación: App de Reservas del Club de Pádel
+
+| Fase | Horas | Coste (EUR) |
+|---|---:|---:|
+| Diseño UI/UX | 40 | 1.800 |
+| App móvil (iOS y Android) | 110 | 6.050 |
+| Backend de reservas y pagos | 70 | 3.850 |
+| Testing y QA | 30 | 1.200 |
+| **Total** | **250** | **12.900** |
+
+**Equipo recomendado:** 2 desarrolladores móviles + 1 desarrollador backend
+**Duración estimada:** 8-10 semanas"""
 
 
 @pytest.fixture
 def client() -> TestClient:
     return TestClient(app)
+
+
+@pytest.fixture
+def make_request():
+    """Build a valid request; a test names only the fields it cares about."""
+    return lambda **fields: EstimationRequest(**{**BODY, **fields})
 
 
 @pytest.fixture

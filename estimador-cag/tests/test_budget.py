@@ -8,13 +8,14 @@ from types import SimpleNamespace
 import pytest
 from redis import ConnectionError as RedisConnectionError
 
-from app.context.examples import ESTIMATION_EXAMPLES
+from app.schemas.estimation import EstimationRequest
 from app.services import budget, costs, llm_service
 from app.services.budget import BudgetExceededError, InMemorySpendStore, RedisSpendStore
-from app.services.llm_service import Completion, GenerationOptions
+from app.services.llm_service import Completion
+from tests.conftest import ANSWER as BASIC
+from tests.conftest import BODY
 
-BASIC = ESTIMATION_EXAMPLES[0]["estimation"]
-QUESTION = [{"role": "user", "content": "Una reunión"}]
+REQUEST = EstimationRequest(**BODY)
 # What the stubbed provider reports per call: 800 input and 90 output tokens of gpt-4o-mini.
 CALL_COST = 0.000174
 
@@ -59,12 +60,12 @@ def provider_calls(monkeypatch) -> list[str]:
     return calls
 
 
-def _generate(options: GenerationOptions | None = None) -> dict:
-    return asyncio.run(llm_service.generate_estimation("Una reunión", options))
+def _generate() -> dict:
+    return asyncio.run(llm_service.generate_estimation(REQUEST))
 
 
-def _stream(options: GenerationOptions | None = None) -> dict:
-    stream = llm_service.stream_estimation(QUESTION, options)
+def _stream() -> dict:
+    stream = llm_service.stream_estimation(REQUEST)
     list(stream)
     return stream.result
 
@@ -288,17 +289,12 @@ def test_a_streamed_estimation_carries_its_cost_and_adds_it_to_the_day(provider_
 
 
 @pytest.mark.parametrize("run", [_generate, _stream])
-def test_two_phase_costs_the_extraction_call_too(provider_calls, run):
-    result = run(GenerationOptions(preprocessing="two_phase"))
+def test_a_model_without_a_price_costs_null_and_does_not_count(
+    spending, monkeypatch, provider_calls, warnings, run
+):
+    monkeypatch.setattr(spending, "llm_model", "otro")
 
-    assert len(provider_calls) == 2
-    assert result["cost_usd"] == 2 * CALL_COST
-    assert budget.spent_today() == 2 * CALL_COST
-
-
-@pytest.mark.parametrize("run", [_generate, _stream])
-def test_a_model_without_a_price_costs_null_and_does_not_count(provider_calls, warnings, run):
-    result = run(GenerationOptions(model="otro"))
+    result = run()
 
     assert result["cost_usd"] is None
     assert budget.spent_today() == 0
@@ -324,7 +320,7 @@ def test_a_blocked_stream_fails_when_it_is_iterated_not_when_it_is_created(
 ):
     monkeypatch.setattr(spending, "daily_budget_usd", 0)
 
-    stream = llm_service.stream_estimation(QUESTION)
+    stream = llm_service.stream_estimation(REQUEST)
 
     with pytest.raises(BudgetExceededError):
         next(iter(stream))
@@ -353,7 +349,7 @@ def test_a_response_above_the_alert_is_returned_all_the_same(
 
     result = _generate()
 
-    assert result["estimation"] == BASIC
+    assert result["text"] == BASIC
     assert warnings == [
         (
             "expensive_response",

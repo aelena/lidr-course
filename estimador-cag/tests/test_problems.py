@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.routers import estimations
+from tests.conftest import BODY
 
 URL = "/api/v1/estimate"
 PROBLEM_JSON = "application/problem+json"
@@ -13,10 +14,7 @@ PROBLEM_JSON = "application/problem+json"
 def test_a_validation_error_lists_each_invalid_field_with_a_pointer(client):
     response = client.post(
         URL,
-        json={
-            "transcription": "",
-            "max_tokens": 0,
-        },
+        json={**BODY, "description": "Muy corta", "output_format": "json"},
     )
 
     assert response.status_code == 422
@@ -27,18 +25,16 @@ def test_a_validation_error_lists_each_invalid_field_with_a_pointer(client):
     assert body["status"] == 422
     assert body["detail"] == "2 field(s) failed validation."
     assert body["instance"] == URL
-    assert [error["pointer"] for error in body["errors"]] == ["/transcription", "/max_tokens"]
+    assert [error["pointer"] for error in body["errors"]] == ["/description", "/output_format"]
     assert all(error["detail"] for error in body["errors"])
 
 
-def test_a_pointer_reaches_into_nested_fields(client):
-    response = client.post(
-        f"{URL}/stream",
-        json={"transcription": "ok", "history": [{"role": "system", "content": "x"}]},
-    )
+def test_an_invalid_query_parameter_is_a_validation_problem_too(client):
+    response = client.get("/api/v1/context", params={"output_format": "json"})
 
+    assert response.status_code == 422
     assert response.headers["content-type"] == PROBLEM_JSON
-    assert response.json()["errors"][0]["pointer"] == "/history/0/role"
+    assert response.json()["errors"][0]["pointer"] == "/query/output_format"
 
 
 def test_a_missing_body_is_a_validation_problem(client):
@@ -69,13 +65,13 @@ def test_framework_errors_are_generic_problems(client, method, path, status, tit
 
 
 def test_an_unexpected_error_is_a_500_problem_that_hides_the_cause(monkeypatch):
-    async def broken_generate(transcription, options):
+    async def broken_generate(request, version):
         raise RuntimeError("secret internal detail")
 
     monkeypatch.setattr(estimations, "generate_estimation", broken_generate)
 
     with TestClient(app, raise_server_exceptions=False) as client:
-        response = client.post(URL, json={"transcription": "Una reunión"})
+        response = client.post(URL, json=BODY)
 
     assert response.status_code == 500
     assert response.headers["content-type"] == PROBLEM_JSON

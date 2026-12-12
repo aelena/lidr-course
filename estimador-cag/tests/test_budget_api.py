@@ -6,13 +6,12 @@ import pytest
 
 from app import problems
 from app.config import Settings
-from app.context.examples import ESTIMATION_EXAMPLES
 from app.services import budget, llm_service
 from app.services.llm_service import Completion
+from tests.conftest import ANSWER as BASIC
+from tests.conftest import BODY
 
 ESTIMATE, STREAM, USAGE = "/api/v1/estimate", "/api/v1/estimate/stream", "/api/v1/usage"
-BASIC = ESTIMATION_EXAMPLES[0]["estimation"]
-BODY = {"transcription": "Una reunión"}
 CALL_COST = 0.000174  # 800 input and 90 output tokens of gpt-4o-mini
 
 
@@ -80,8 +79,12 @@ def test_the_done_event_carries_the_cost_of_the_call(client, provider_calls):
     assert data["cost_usd"] == CALL_COST
 
 
-def test_a_model_without_a_price_answers_with_a_null_cost(client, provider_calls):
-    response = client.post(ESTIMATE, json={**BODY, "model": "otro"})
+def test_a_model_without_a_price_answers_with_a_null_cost(
+    client, provider_calls, spending, monkeypatch
+):
+    monkeypatch.setattr(spending, "llm_model", "otro")
+
+    response = client.post(ESTIMATE, json=BODY)
 
     assert response.status_code == 200
     assert response.json()["cost_usd"] is None
