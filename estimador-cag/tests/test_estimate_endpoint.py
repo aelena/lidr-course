@@ -163,6 +163,42 @@ def test_a_truncated_estimation_is_returned_with_its_finish_reason(client, monke
     assert response.json()["finish_reason"] == "length"
 
 
+# --- the version of the prompt -----------------------------------------------------
+
+
+def test_the_prompt_version_is_chosen_in_the_query(client, model, make_request):
+    system, user = render_estimation_prompt(make_request(), "v2")
+
+    response = client.post(URL, json=BODY, params={"prompt_version": "v2"})
+
+    assert response.json()["prompt_version"] == "v2"
+    assert (model[0]["system"], model[0]["messages"][0]["content"]) == (system, user)
+
+
+def test_without_a_version_the_prompt_is_v1(client, model, make_request):
+    client.post(URL, json=BODY)
+
+    assert model[0]["system"] == render_estimation_prompt(make_request(), "v1")[0]
+
+
+@pytest.mark.parametrize("path", [URL, f"{URL}/stream"])
+@pytest.mark.parametrize("version", ["v9", "", "../v1", "V1"])
+def test_an_unknown_prompt_version_is_rejected_before_any_call(client, model, path, version):
+    response = client.post(path, json=BODY, params={"prompt_version": version})
+
+    assert response.status_code == 422
+    assert response.json()["errors"][0]["pointer"] == "/query/prompt_version"
+    assert model == []
+
+
+def test_the_openapi_document_lists_the_prompt_versions(client):
+    parameters = client.get("/openapi.json").json()["paths"][URL]["post"]["parameters"]
+
+    (version,) = [p for p in parameters if p["name"] == "prompt_version"]
+    assert version["in"] == "query" and not version["required"]
+    assert "PromptVersion" in str(version["schema"])
+
+
 # --- failures ----------------------------------------------------------------------
 
 
@@ -215,6 +251,19 @@ def test_the_context_has_default_choices_and_lists_the_examples(client):
         "total_cost_eur": 8850,
     }
     assert all(example["description"] in body["system_prompt"] for example in body["examples"])
+
+
+def test_the_context_of_another_version_shows_its_prompt_and_its_examples(client, make_request):
+    choices = {key: value for key, value in BODY.items() if key != "description"}
+
+    body = client.get(CONTEXT, params={**choices, "prompt_version": "v2"}).json()
+
+    assert body["system_prompt"] == render_estimation_prompt(make_request(), "v2")[0]
+    assert (body["prompt_version"], body["prompt_versions"]) == ("v2", ["v1", "v2"])
+    assert [example["title"] for example in body["examples"]] == [
+        "Cuadro de Mando de Operaciones Logísticas",
+        "Migración a Web de la Aplicación de Gestión de Expedientes",
+    ]
 
 
 def test_the_context_calls_no_model(client, model):

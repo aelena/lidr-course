@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from enum import StrEnum
 
 import structlog
 from fastapi import APIRouter, Request
@@ -30,7 +31,9 @@ log = structlog.get_logger()
 
 router = APIRouter(prefix="/api/v1", tags=["estimations"], responses=PROBLEM_RESPONSES)
 
-PROMPT_VERSION = DEFAULT_VERSION
+# The versions found on disk when the API starts: one of them, or a 422.
+PromptVersion = StrEnum("PromptVersion", {version: version for version in prompt_versions()})
+DEFAULT_PROMPT = PromptVersion(DEFAULT_VERSION)
 
 
 @router.get("/context", response_model=PromptContext)
@@ -38,6 +41,7 @@ def read_prompt_context(
     project_type: ProjectType = ProjectType.WEB_SAAS,
     detail_level: DetailLevel = DetailLevel.MEDIUM,
     output_format: OutputFormat = OutputFormat.PHASES_TABLE,
+    prompt_version: PromptVersion = DEFAULT_PROMPT,
 ) -> PromptContext:
     """Show the system message a request with these choices sends, and its examples.
 
@@ -51,16 +55,16 @@ def read_prompt_context(
         detail_level=detail_level,
         output_format=output_format,
     )
-    system_prompt, _ = render_estimation_prompt(choices, PROMPT_VERSION)
+    system_prompt, _ = render_estimation_prompt(choices, prompt_version)
     return PromptContext(
         provider=settings.llm_provider,
         model=settings.llm_model,
-        prompt_version=PROMPT_VERSION,
-        prompt_versions=prompt_versions(),
+        prompt_version=prompt_version,
+        prompt_versions=list(PromptVersion),
         system_prompt=system_prompt,
         examples=[
             {**example, "total_cost_eur": example["total_cost"]}
-            for example in load_examples(version=PROMPT_VERSION)
+            for example in load_examples(version=prompt_version)
         ],
     )
 
@@ -75,19 +79,23 @@ def read_usage() -> Usage:
 
 
 @router.post("/estimate", response_model=EstimationResponse)
-async def create_estimation(request: EstimationRequest) -> EstimationResponse:
+async def create_estimation(
+    request: EstimationRequest, prompt_version: PromptVersion = DEFAULT_PROMPT
+) -> EstimationResponse:
     """Estimate the project a request describes.
 
     The prompt is rendered from the fields of the request and sent as two
-    messages, system and user. Neither a provider failure nor a spent budget
+    messages, system and user. `prompt_version` picks the templates. Neither a provider failure nor a spent budget
     is caught here: they become 502 and 429 problem responses.
     """
-    return EstimationResponse(**await generate_estimation(request, PROMPT_VERSION))
+    return EstimationResponse(**await generate_estimation(request, prompt_version))
 
 
 @router.post("/estimate/stream", response_class=EventSourceResponse)
 def stream_estimation_events(
-    request: EstimationRequest, http_request: Request
+    request: EstimationRequest,
+    http_request: Request,
+    prompt_version: PromptVersion = DEFAULT_PROMPT,
 ) -> Iterator[ServerSentEvent]:
     """Stream the estimation of a request as Server-Sent Events.
 
@@ -100,7 +108,7 @@ def stream_estimation_events(
       budget is spent. The HTTP status is already 200 by then, so this event is
       how a failure is reported.
     """
-    stream = stream_estimation(request, PROMPT_VERSION)
+    stream = stream_estimation(request, prompt_version)
     try:
         for delta in stream:
             yield ServerSentEvent(event="token", data=delta)

@@ -73,6 +73,13 @@ def test_the_stream_sends_the_same_two_messages_as_the_endpoint(client, model, m
     ]
 
 
+def test_the_stream_takes_the_prompt_version_in_the_query(client, model, make_request):
+    response = client.post(URL, json=BODY, params={"prompt_version": "v2"})
+
+    assert events(response)[-1][1]["prompt_version"] == "v2"
+    assert model["calls"][0]["system"] == render_estimation_prompt(make_request(), "v2")[0]
+
+
 def test_a_truncated_stream_says_so_in_done(client, model):
     model["finish_reason"] = "length"
 

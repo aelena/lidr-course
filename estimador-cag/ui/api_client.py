@@ -103,7 +103,7 @@ def _get(client: httpx.Client, path: str, **params: str) -> dict[str, Any]:
 def fetch_context(client: httpx.Client, **choices: str) -> dict[str, Any]:
     """The system message, its examples and the model of a request with these choices.
 
-    Without choices, those of the API's default request.
+    Without choices, those of the API's default request. `prompt_version` is one more.
     """
     return _get(client, CONTEXT_PATH, **choices)
 
@@ -133,14 +133,22 @@ class EstimationStream:
     (prompt version, model, tokens, times). Nothing is sent until iteration starts.
     """
 
-    def __init__(self, client: httpx.Client, request: EstimationRequest) -> None:
+    def __init__(
+        self, client: httpx.Client, request: EstimationRequest, prompt_version: str | None = None
+    ) -> None:
         self._client, self._body = client, request
+        # None leaves the choice to the API: its default version.
+        self._params = {"prompt_version": prompt_version} if prompt_version else {}
         self.result: dict[str, Any] | None = None
 
     def __iter__(self) -> Iterator[str]:
         try:
             with self._client.stream(
-                "POST", STREAM_PATH, json=self._body, headers={"Accept": "text/event-stream"}
+                "POST",
+                STREAM_PATH,
+                json=self._body,
+                params=self._params,
+                headers={"Accept": "text/event-stream"},
             ) as response:
                 _raise_for_problem(response)
                 for event, data in _sse_events(response.iter_lines()):

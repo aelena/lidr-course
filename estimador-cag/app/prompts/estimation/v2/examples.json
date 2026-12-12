@@ -1,0 +1,103 @@
+[
+  {
+    "title": "Cuadro de Mando de Operaciones Logísticas",
+    "description": "El cliente es una empresa de logística que reparte sus datos entre tres sistemas: el de gestión de flota, el de facturación y varias hojas de cálculo. La dirección quiere un cuadro de mando único con indicadores de entregas a tiempo, coste por ruta y ocupación de vehículos, actualizado cada noche, con filtros por delegación y exportación a PDF.",
+    "tasks": [
+      {
+        "name": "Análisis de fuentes y definición de indicadores",
+        "hours": 30,
+        "rate": 60
+      },
+      {
+        "name": "Pipelines de carga de datos (3 fuentes)",
+        "hours": 75,
+        "rate": 60
+      },
+      {
+        "name": "Modelo de datos y almacén",
+        "hours": 40,
+        "rate": 60
+      },
+      {
+        "name": "Backend API de indicadores",
+        "hours": 35,
+        "rate": 55
+      },
+      {
+        "name": "Dashboard web con filtros por delegación",
+        "hours": 60,
+        "rate": 55
+      },
+      {
+        "name": "Exportación de informes a PDF",
+        "hours": 15,
+        "rate": 55
+      },
+      {
+        "name": "Autenticación y roles",
+        "hours": 20,
+        "rate": 55
+      },
+      {
+        "name": "Testing y QA",
+        "hours": 30,
+        "rate": 40
+      }
+    ],
+    "team": "1 ingeniero de datos + 1 desarrollador full-stack + 1 diseñador UX (part-time)",
+    "duration": "8-10 semanas"
+  },
+  {
+    "title": "Migración a Web de la Aplicación de Gestión de Expedientes",
+    "description": "El cliente, una gestoría, trabaja con una aplicación de escritorio de hace quince años que solo funciona en los ordenadores de la oficina. Quiere pasarla a web para que el equipo trabaje en remoto: gestión de clientes y expedientes, calendario de vencimientos fiscales con avisos por correo, y un área privada donde los clientes suban documentos. Hay que migrar los datos históricos sin parar la actividad.",
+    "tasks": [
+      {
+        "name": "Análisis de la aplicación actual y de sus datos",
+        "hours": 35,
+        "rate": 60
+      },
+      {
+        "name": "Diseño UI/UX",
+        "hours": 45,
+        "rate": 45
+      },
+      {
+        "name": "Backend API (clientes y expedientes)",
+        "hours": 80,
+        "rate": 55
+      },
+      {
+        "name": "Calendario de vencimientos y avisos por correo",
+        "hours": 35,
+        "rate": 55
+      },
+      {
+        "name": "Área privada de clientes con subida de documentos",
+        "hours": 50,
+        "rate": 55
+      },
+      {
+        "name": "Autenticación y roles",
+        "hours": 25,
+        "rate": 55
+      },
+      {
+        "name": "Migración de datos históricos",
+        "hours": 60,
+        "rate": 60
+      },
+      {
+        "name": "Testing y QA",
+        "hours": 45,
+        "rate": 40
+      },
+      {
+        "name": "Puesta en marcha en paralelo y formación",
+        "hours": 20,
+        "rate": 55
+      }
+    ],
+    "team": "2 desarrolladores full-stack + 1 desarrollador backend + 1 diseñador UX (part-time)",
+    "duration": "12-14 semanas"
+  }
+]

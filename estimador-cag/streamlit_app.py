@@ -135,9 +135,7 @@ client = api_client.http_client(api_base_url())
 estimation: dict[str, Any] | None = st.session_state.setdefault("estimation", None)
 st.session_state.setdefault("last_call", None)
 try:
-    context = api_client.fetch_context(
-        client, **(api_client.choices_of(estimation["request"]) if estimation else {})
-    )
+    context = api_client.fetch_context(client, **(estimation["choices"] if estimation else {}))
     usage = api_client.fetch_usage(client)
 except ApiError as error:
     st.error(str(error))
@@ -185,11 +183,17 @@ with st.form("estimation_form"):
         format_func=api_client.OUTPUT_FORMATS.get,
         horizontal=True,
     )
+    prompt_version = st.selectbox(
+        "Versión del prompt",
+        context["prompt_versions"],
+        help="Las plantillas con las que la API escribe el prompt. La primera es la de por defecto.",
+    )
     submitted = st.form_submit_button("Generar estimación", type="primary")
 
 if submitted:
     request = api_client.estimation_request(description, project_type, detail_level, output_format)
-    stream = EstimationStream(client, request)
+    choices = {**api_client.choices_of(request), "prompt_version": prompt_version}
+    stream = EstimationStream(client, request, prompt_version)
     try:
         # Writes each fragment as the API sends it; the request starts here.
         text = st.write_stream(stream)
@@ -198,13 +202,13 @@ if submitted:
         st.session_state.estimation = None
         st.error(f"No se pudo generar la estimación. {error}")
     else:
-        st.session_state.estimation = {"request": request, "text": text.strip()}
+        st.session_state.estimation = {"request": request, "choices": choices, "text": text.strip()}
         st.session_state.last_call = stream.result
         show_metrics(metrics_panel, context, stream.result)
     # The spend has changed if the model was called, and the prompt if the choices did.
     try:
         show_usage(usage_panel, api_client.fetch_usage(client))
-        show_context(context_panel, api_client.fetch_context(client, **api_client.choices_of(request)))
+        show_context(context_panel, api_client.fetch_context(client, **choices))
     except ApiError:
         pass  # the panels keep what they had
 elif estimation:

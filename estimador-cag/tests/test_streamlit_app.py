@@ -128,7 +128,11 @@ def test_a_submitted_form_gets_an_estimation(app, model):
 
     assert not app.exception
     assert ANSWER in _main_text(app)
-    assert app.session_state["estimation"] == {"request": BODY, "text": ANSWER}
+    assert app.session_state["estimation"] == {
+        "request": BODY,
+        "choices": {**api_client.choices_of(BODY), "prompt_version": "v1"},
+        "text": ANSWER,
+    }
 
 
 def test_the_user_writes_the_description_and_the_service_writes_the_prompt(app, model):
@@ -137,6 +141,18 @@ def test_the_user_writes_the_description_and_the_service_writes_the_prompt(app, 
     _submit(app, **choices)
 
     assert model["calls"] == [render_estimation_prompt(EstimationRequest(**{**BODY, **choices}))]
+
+
+def test_the_form_can_ask_for_another_version_of_the_prompt(app, model):
+    project_type, prompt_version = app.selectbox
+
+    assert (prompt_version.options, prompt_version.value) == (["v1", "v2"], "v1")
+    prompt_version.set_value("v2")
+    _submit(app)
+
+    assert model["calls"] == [render_estimation_prompt(EstimationRequest(**BODY), "v2")]
+    assert "**Versión del prompt:** `v2`" in _sidebar_text(app)
+    assert app.sidebar.expander[0].code[0].value == model["calls"][0][0]
 
 
 def test_the_estimation_stays_on_screen_after_another_interaction(app, model):

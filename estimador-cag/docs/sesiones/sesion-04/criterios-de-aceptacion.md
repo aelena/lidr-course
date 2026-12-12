@@ -24,7 +24,7 @@ Estados: ✅ cumplido · ⏳ pendiente · 🎓 aplazado a la clase en vivo.
 
 | ID | Criterio | Estado | Evidencia |
 |---|---|---|---|
-| B1 | Versionado real: un `v2/` con una variación deliberada del prompt, y el endpoint acepta `?prompt_version=v2` | ⏳ | |
+| B1 | Versionado real: un `v2/` con una variación deliberada del prompt, y el endpoint acepta `?prompt_version=v2` | ✅ | `app/prompts/estimation/v2/` (tono conservador y otros dos ejemplos); `tests/prompts/test_versions.py`, `test_the_prompt_version_is_chosen_in_the_query`, `test_an_unknown_prompt_version_is_rejected_before_any_call`, `test_another_version_of_the_prompt_calls_the_model_again`, `test_the_form_can_ask_for_another_version_of_the_prompt` |
 | B2 | `reference_projects: list[ReferenceProject] \| None` en el schema, recorrido en el template con `{% for %}` cuando está presente | ⏳ | |
 | B3 | El loader emite con structlog un evento por render, con la versión del prompt y un hash del contenido | ✅ | Evento `prompt_rendered` con versión y huella de cada mensaje; `test_every_render_logs_the_version_and_a_fingerprint_of_each_message`, `test_the_fingerprints_tell_which_message_changed` |
 

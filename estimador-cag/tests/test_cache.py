@@ -163,6 +163,17 @@ def test_a_change_of_any_choice_calls_the_model_again(redis, model_calls, choice
     assert other["cache_hit"] is False
 
 
+def test_another_version_of_the_prompt_calls_the_model_again(redis, model_calls):
+    request = EstimationRequest(**BODY)
+    asyncio.run(llm_service.generate_estimation(request, "v1"))
+    other = asyncio.run(llm_service.generate_estimation(request, "v2"))
+    again = asyncio.run(llm_service.generate_estimation(request, "v2"))
+
+    assert len(model_calls.calls) == 2
+    assert (other["cache_hit"], again["cache_hit"]) == (False, True)
+    assert (other["prompt_version"], again["prompt_version"]) == ("v2", "v2")
+
+
 def test_a_truncated_answer_is_not_cached(redis, model_calls):
     model_calls.answer["finish_reason"] = "length"
 

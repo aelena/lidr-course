@@ -205,7 +205,7 @@ docker compose up -d
 
 ### Formulario
 
-El formulario tiene cuatro campos, los mismos que el contrato de la API:
+El formulario tiene los cuatro campos del contrato de la API y uno más para elegir la versión del prompt:
 
 | Campo | Control | Opciones |
 |---|---|---|
@@ -213,6 +213,7 @@ El formulario tiene cuatro campos, los mismos que el contrato de la API:
 | Tipo de proyecto | Desplegable | Producto web (SaaS), App móvil, Herramienta interna, Pipeline de datos |
 | Nivel de detalle | Botones de opción | Resumen, Medio, Detallado |
 | Formato de salida | Botones de opción | Tabla de fases, Lista de partidas, Texto narrativo |
+| Versión del prompt | Desplegable | Las que informa la API (`v1`, `v2`); no forma parte del cuerpo de la petición, viaja en la query |
 
 Al pulsar "Generar estimación", el formulario construye un `EstimationRequest` y lo envía a `POST /api/v1/estimate/stream`. La respuesta se muestra en streaming: `st.write_stream` pinta cada fragmento en cuanto llega. La última estimación se guarda en `st.session_state`, así que sigue en pantalla mientras dure la sesión del navegador.
 
@@ -298,9 +299,9 @@ En Windows, Git Bash y PowerShell pueden enviar los acentos en una codificación
 
 | Método | Ruta | Descripción |
 |---|---|---|
-| `POST` | `/api/v1/estimate` | Genera la estimación del proyecto que describe la petición |
-| `POST` | `/api/v1/estimate/stream` | Genera la estimación en streaming (Server-Sent Events) |
-| `GET` | `/api/v1/context` | System prompt y ejemplos que envía una petición con las opciones dadas en la query (`project_type`, `detail_level`, `output_format`; todas opcionales). Solo lectura, no llama al modelo |
+| `POST` | `/api/v1/estimate` | Genera la estimación del proyecto que describe la petición. Admite `?prompt_version=` |
+| `POST` | `/api/v1/estimate/stream` | Genera la estimación en streaming (Server-Sent Events). Admite `?prompt_version=` |
+| `GET` | `/api/v1/context` | System prompt y ejemplos que envía una petición con las opciones dadas en la query (`project_type`, `detail_level`, `output_format`, `prompt_version`; todas opcionales). Solo lectura, no llama al modelo |
 | `GET` | `/api/v1/usage` | Gasto del día (UTC), presupuesto diario y lo que queda de él (solo lectura) |
 | `GET` | `/health` | Estado del servicio, entorno, proveedor y modelo |
 | `GET` | `/docs` | Documentación Swagger |
@@ -455,11 +456,13 @@ El prompt de estimación no está escrito en el código: vive en plantillas [Jin
 app/prompts/
 ├── loader.py
 └── estimation/
-    └── v1/
-        ├── system.j2      # rol, tarifas, reglas y un bloque por cada elección de la petición
-        ├── user.j2        # envuelve la descripción en <project_description>
-        ├── examples.j2    # ejemplos few-shot; system.j2 lo incluye con {% include %}
-        └── examples.json  # los datos de esos ejemplos: tareas, horas y tarifa
+    ├── v1/                # la versión por defecto
+    │   ├── system.j2      # rol, tarifas, reglas y un bloque por cada elección de la petición
+    │   ├── user.j2        # envuelve la descripción en <project_description>
+    │   ├── examples.j2    # ejemplos few-shot; system.j2 lo incluye con {% include %}
+    │   └── examples.json  # los datos de esos ejemplos: tareas, horas y tarifa
+    └── v2/                # una variación: tono conservador y otros ejemplos
+        └── …              # los mismos cuatro archivos
 ```
 
 `render_estimation_prompt(request, version="v1")`, en `app/prompts/loader.py`, devuelve el par `(system, user)` listo para enviar al modelo como dos mensajes separados:
@@ -479,6 +482,26 @@ flowchart LR
 - **`StrictUndefined`.** Una variable mal escrita en una plantilla hace fallar el render; no deja un hueco en el prompt.
 - **Una versión es una carpeta y no se edita una vez en uso.** Cambiar el prompt es crear `v2/` al lado de `v1/`. Cada versión se carga desde su propia carpeta, así que sus plantillas se incluyen por nombre (`{% include "examples.j2" %}`) y copiar la carpeta no obliga a tocar rutas. Una versión que no existe es un error que nombra las que sí.
 - **Cada render deja un evento `prompt_rendered` en el log**, con la versión y una huella (los 12 primeros caracteres del SHA-256) del mensaje `system` y del `user`: sirve para saber qué prompt exacto produjo una respuesta sin volcar el prompt al log.
+
+#### Elegir la versión
+
+Los tres endpoints que usan el prompt aceptan `prompt_version` en la query; sin él, la versión es `v1`:
+
+```bash
+curl -X POST "http://127.0.0.1:8000/api/v1/estimate?prompt_version=v2" \
+  -H "Content-Type: application/json" \
+  --data-binary "@body.json"
+```
+
+| | `v1` | `v2` |
+|---|---|---|
+| Tono | Estimación realista y justificada | Estimación conservadora: ante la duda, el tamaño mayor, con las horas redondeadas al múltiplo de 5 siguiente |
+| Cierre | El de su formato | Una línea que dice de qué parte se está menos seguro y por qué |
+| Ejemplos | Inventario, app de citas, tienda online | Cuadro de mando logístico, migración de una aplicación de expedientes |
+
+La versión va en la query y no en el cuerpo porque no describe el proyecto: es una decisión de quien opera el servicio, y así el contrato de la petición no cambia cuando aparece una versión nueva. Las versiones válidas son las carpetas que hay en disco al arrancar la API; otra cosa es un `422` que no llega al modelo. La respuesta lleva siempre `prompt_version`, de modo que dos estimaciones se pueden comparar sabiendo con qué prompt se hizo cada una, y la cache no las mezcla: otra versión es otro mensaje de sistema y, por tanto, otra clave.
+
+El formulario tiene un desplegable "Versión del prompt" con las versiones que informa la API.
 
 Los tests de `tests/prompts/` comprueban el render, no al modelo: que la descripción queda dentro de su bloque, que cada elección añade su instrucción y solo la suya, que las 36 combinaciones renderizan sin dejar huecos y que los ejemplos usan las tarifas que da el prompt. Corren en menos de un segundo y no llaman a ninguna API. No dicen si el prompt produce buenas estimaciones: eso solo se sabe evaluando respuestas reales.
 
@@ -571,7 +594,7 @@ estimador-cag/
 │   │   └── estimation.py    # Schemas de request y response
 │   ├── prompts/
 │   │   ├── loader.py        # Renderiza las plantillas de una versión (Jinja2)
-│   │   └── estimation/v1/   # Plantillas y ejemplos de la versión 1 del prompt de estimación
+│   │   └── estimation/      # Una carpeta por versión del prompt de estimación (v1, v2): plantillas y ejemplos
 │   ├── services/
 │   │   ├── llm_service.py   # Orquesta una estimación (completa o en streaming): prompt, llamada y métricas
 │   │   ├── llm_wrapper.py   # Única puerta a los modelos (LiteLLM): cache, reintentos, timeout y modelo de respaldo
@@ -612,7 +635,7 @@ Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un 
 
 | Tests | Qué comprueban |
 |---|---|
-| `tests/prompts/` | El render de las plantillas: cada opción añade su bloque y solo el suyo, las 36 combinaciones, los ejemplos y el loader |
+| `tests/prompts/` | El render de las plantillas: cada opción añade su bloque y solo el suyo, las 36 combinaciones, los ejemplos y el loader; y lo que debe cumplir cualquier versión (`test_versions.py`) |
 | `test_schemas.py`, `test_estimate_endpoint.py`, `test_estimate_stream.py` | El contrato de la API y que al modelo llegan dos mensajes, `system` y `user` |
 | `test_llm_wrapper.py`, `test_cache.py` | Reintentos, modelo de respaldo y cache de respuestas |
 | `test_costs.py`, `test_budget.py`, `test_budget_api.py` | Coste por llamada, gasto del día y presupuesto |
