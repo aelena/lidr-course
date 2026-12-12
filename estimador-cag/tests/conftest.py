@@ -10,6 +10,7 @@ if not RUN_LLM_EVAL:
     os.environ["OPENAI_API_KEY"] = "test-key"
     os.environ["LLM_PROVIDER"] = "openai"
     os.environ["LLM_MODEL"] = "gpt-4o-mini"
+    os.environ["LLM_FALLBACK_MODEL"] = ""
 
 import pytest
 from fastapi.testclient import TestClient
@@ -34,6 +35,7 @@ def spending(monkeypatch):
     monkeypatch.setattr(settings, "daily_budget_usd", None)
     monkeypatch.setattr(settings, "budget_action", "block")
     monkeypatch.setattr(settings, "cost_alert_usd", None)
+    monkeypatch.setattr(settings, "llm_fallback_model", None)
     budget.get_spend_store.cache_clear()
     yield settings
     budget.get_spend_store.cache_clear()

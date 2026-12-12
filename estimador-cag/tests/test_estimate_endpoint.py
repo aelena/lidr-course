@@ -54,7 +54,7 @@ def test_passes_the_generation_options_to_the_service(client, generated):
             "use_examples": False,
             "model": "gpt-4o",
             "max_tokens": 2000,
-            "thinking_budget": 1024,
+            "reasoning_effort": "high",
         },
     )
 
@@ -65,7 +65,7 @@ def test_passes_the_generation_options_to_the_service(client, generated):
         use_examples=False,
         model="gpt-4o",
         max_tokens=2000,
-        thinking_budget=1024,
+        reasoning_effort="high",
     )
 
 
@@ -89,7 +89,7 @@ def test_includes_the_validation_when_asked(client, generated):
         {"transcription": "ok", "example_format": "yaml"},
         {"transcription": "ok", "num_examples": -1},
         {"transcription": "ok", "max_tokens": 0},
-        {"transcription": "ok", "thinking_budget": 100},
+        {"transcription": "ok", "reasoning_effort": "extreme"},
     ],
 )
 def test_rejects_invalid_requests(client, generated, body):

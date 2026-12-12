@@ -1,0 +1,203 @@
+"""The wrapper against a LiteLLM that never leaves the process."""
+
+import asyncio
+from types import SimpleNamespace
+
+import pytest
+
+from app.services import llm_wrapper
+from app.services.llm_wrapper import LLMServiceError, provider_of, targets_for
+
+QUESTION = [{"role": "user", "content": "Una reunión"}]
+USAGE = SimpleNamespace(prompt_tokens=800, completion_tokens=90)
+
+
+def _response(text: str, model: str, finish_reason: str = "stop") -> SimpleNamespace:
+    choice = SimpleNamespace(message=SimpleNamespace(content=text), finish_reason=finish_reason)
+    return SimpleNamespace(choices=[choice], usage=USAGE, model=model)
+
+
+def _chunks(text: str, model: str, finish_reason: str = "stop") -> list[SimpleNamespace]:
+    def chunk(content=None, finish=None, usage=None):
+        delta = SimpleNamespace(content=content)
+        choices = [] if usage else [SimpleNamespace(delta=delta, finish_reason=finish)]
+        return SimpleNamespace(choices=choices, usage=usage, model=model)
+
+    half = len(text) // 2
+    return [chunk(text[:half]), chunk(text[half:]), chunk(finish=finish_reason), chunk(usage=USAGE)]
+
+
+def _broken_after(chunks: list[SimpleNamespace]):
+    yield from chunks
+    raise RuntimeError("connection lost")
+
+
+@pytest.fixture
+def litellm_calls(monkeypatch):
+    """Answer LiteLLM calls from a script: `answers[model]` is a text or an exception."""
+    calls, answers = [], {}
+
+    def answer(request):
+        calls.append(request)
+        outcome = answers.get(request["model"], "Hola")
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    async def fake_acompletion(**request):
+        outcome = answer(request)
+        return _response(outcome, request["model"].split("/")[1])
+
+    def fake_completion(**request):
+        outcome = answer(request)
+        chunks = _chunks(outcome, request["model"].split("/")[1])
+        return _broken_after(chunks[:1]) if outcome == "se corta" else iter(chunks)
+
+    monkeypatch.setattr(llm_wrapper.litellm, "acompletion", fake_acompletion)
+    monkeypatch.setattr(llm_wrapper.litellm, "completion", fake_completion)
+    return SimpleNamespace(calls=calls, answers=answers)
+
+
+@pytest.fixture
+def fallback(spending, monkeypatch):
+    """Configure an Anthropic model behind the OpenAI one, with a key for it."""
+    monkeypatch.setattr(spending, "llm_fallback_model", "anthropic/claude-haiku-4-5")
+    monkeypatch.setattr(spending, "anthropic_api_key", type(spending.openai_api_key)("clave"))
+
+
+def _complete(model="gpt-4o-mini", **options):
+    return asyncio.run(
+        llm_wrapper.complete(model, "Sistema", QUESTION, max_tokens=500, **options)
+    )
+
+
+def _stream(model="gpt-4o-mini", **options):
+    """The deltas of a stream and the completion it returns."""
+    deltas, stream = [], llm_wrapper.stream(model, "Sistema", QUESTION, max_tokens=500, **options)
+    while True:
+        try:
+            deltas.append(next(stream))
+        except StopIteration as done:
+            return deltas, done.value
+
+
+@pytest.mark.parametrize(
+    ("model", "provider"),
+    [
+        ("gpt-4o-mini", "openai"),
+        ("claude-haiku-4-5", "anthropic"),
+        ("anthropic/claude-haiku-4-5", "anthropic"),
+        ("gemini/gemini-2.5-flash", "gemini"),
+        ("un-modelo-cualquiera", "openai"),  # the configured provider
+    ],
+)
+def test_the_provider_is_read_from_the_model_name(model, provider):
+    assert provider_of(model) == provider
+
+
+def test_without_a_fallback_only_the_configured_model_is_tried():
+    assert [target.model for target in targets_for("gpt-4o-mini")] == ["openai/gpt-4o-mini"]
+
+
+def test_the_fallback_backs_the_configured_model_only(fallback):
+    assert [target.model for target in targets_for("gpt-4o-mini")] == [
+        "openai/gpt-4o-mini",
+        "anthropic/claude-haiku-4-5",
+    ]
+    assert [target.model for target in targets_for("gpt-4o")] == ["openai/gpt-4o"]
+
+
+def test_a_fallback_without_a_key_is_left_out(spending, monkeypatch):
+    monkeypatch.setattr(spending, "llm_fallback_model", "anthropic/claude-haiku-4-5")
+    monkeypatch.setattr(spending, "anthropic_api_key", None)
+
+    assert [target.model for target in targets_for("gpt-4o-mini")] == ["openai/gpt-4o-mini"]
+
+
+def test_a_call_sends_the_prompt_the_limits_and_the_key_of_its_provider(
+    litellm_calls, spending, monkeypatch
+):
+    monkeypatch.setattr(spending, "llm_timeout_seconds", 12)
+    monkeypatch.setattr(spending, "llm_retries", 3)
+
+    completion = _complete(reasoning_effort="high")
+
+    assert litellm_calls.calls == [
+        {
+            "model": "openai/gpt-4o-mini",
+            "api_key": "test-key",
+            "messages": [{"role": "system", "content": "Sistema"}, *QUESTION],
+            "max_tokens": 500,
+            "timeout": 12,
+            "num_retries": 3,
+            "drop_params": True,
+            "reasoning_effort": "high",
+        }
+    ]
+    assert (completion.text, completion.finish_reason) == ("Hola", "stop")
+    assert (completion.input_tokens, completion.output_tokens) == (800, 90)
+    assert completion.model == "gpt-4o-mini"
+
+
+def test_reasoning_effort_is_not_sent_unless_asked(litellm_calls):
+    _complete()
+
+    assert "reasoning_effort" not in litellm_calls.calls[0]
+
+
+def test_when_the_model_fails_the_fallback_answers(litellm_calls, fallback):
+    litellm_calls.answers["openai/gpt-4o-mini"] = RuntimeError("503")
+
+    completion = _complete()
+
+    assert [call["model"] for call in litellm_calls.calls] == [
+        "openai/gpt-4o-mini",
+        "anthropic/claude-haiku-4-5",
+    ]
+    assert litellm_calls.calls[1]["api_key"] == "clave"
+    assert completion.model == "claude-haiku-4-5"
+
+
+def test_when_every_model_fails_the_error_names_them(litellm_calls, fallback):
+    litellm_calls.answers["openai/gpt-4o-mini"] = RuntimeError("503")
+    litellm_calls.answers["anthropic/claude-haiku-4-5"] = RuntimeError("overloaded")
+
+    with pytest.raises(LLMServiceError, match="openai/gpt-4o-mini, anthropic/claude-haiku-4-5"):
+        _complete()
+
+
+def test_a_model_chosen_in_the_request_has_no_fallback(litellm_calls, fallback):
+    litellm_calls.answers["openai/gpt-4o"] = RuntimeError("503")
+
+    with pytest.raises(LLMServiceError):
+        _complete("gpt-4o")
+
+    assert [call["model"] for call in litellm_calls.calls] == ["openai/gpt-4o"]
+
+
+def test_a_stream_yields_the_text_and_returns_tokens_and_finish_reason(litellm_calls):
+    deltas, completion = _stream()
+
+    assert deltas == ["Ho", "la"]
+    assert (completion.text, completion.finish_reason) == ("Hola", "stop")
+    assert (completion.input_tokens, completion.output_tokens) == (800, 90)
+    assert litellm_calls.calls[0]["stream"] is True
+    assert litellm_calls.calls[0]["stream_options"] == {"include_usage": True}
+
+
+def test_a_stream_that_cannot_start_moves_to_the_fallback(litellm_calls, fallback):
+    litellm_calls.answers["openai/gpt-4o-mini"] = RuntimeError("503")
+
+    deltas, completion = _stream()
+
+    assert "".join(deltas) == "Hola"
+    assert completion.model == "claude-haiku-4-5"
+
+
+def test_a_stream_that_breaks_halfway_is_not_continued_by_the_fallback(litellm_calls, fallback):
+    litellm_calls.answers["openai/gpt-4o-mini"] = "se corta"
+
+    with pytest.raises(LLMServiceError):
+        _stream()
+
+    assert [call["model"] for call in litellm_calls.calls] == ["openai/gpt-4o-mini"]

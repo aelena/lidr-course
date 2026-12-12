@@ -1,4 +1,7 @@
-"""Builds the CAG prompt and calls the LLM provider selected in the settings.
+"""Builds the CAG prompt and asks the model for an estimation.
+
+The calls themselves go through `app.services.llm_wrapper`, which knows about
+providers and fallback; this module knows about estimations.
 
 The model writes the estimation as markdown. `app.services.evaluation` reads
 that markdown back to total the hours and to check its structure.
@@ -11,24 +14,28 @@ Both build the same system prompt and report the same metrics.
 import time
 from collections.abc import Generator, Iterator, Sequence
 from dataclasses import dataclass
-from functools import lru_cache, partial
+from functools import partial
 from typing import Any, Literal
 
-import anthropic
-import openai
 import structlog
-from anthropic import Anthropic, AsyncAnthropic
-from openai import AsyncOpenAI, OpenAI
 
-from app.config import Settings, get_settings
+from app.config import get_settings
 from app.context.examples import (
     ExampleFormat,
     format_examples_for_prompt,
     select_examples,
 )
+from app.services import llm_wrapper
 from app.services.budget import check_budget, record_spend
-from app.services.costs import call_cost
 from app.services.evaluation import sum_task_hours
+from app.services.llm_wrapper import (
+    Completion,
+    CompletionStream,
+    LLMServiceError,
+    Message,
+    completion_cost,
+    provider_of,
+)
 
 log = structlog.get_logger()
 
@@ -39,10 +46,8 @@ DEFAULT_MAX_TOKENS = 4096
 # two_phase: a first LLM call turns the transcription into a requirements list.
 PreprocessingMode = Literal["none", "inline_cleaning", "two_phase"]
 
-# One turn of a conversation: {"role": "user" | "assistant", "content": "..."}.
-Message = dict[str, str]
-# Text deltas while the model writes; the Completion is the generator's return value.
-CompletionStream = Generator[str, None, "Completion"]
+# How hard a reasoning model thinks before answering.
+ReasoningEffort = Literal["low", "medium", "high"]
 
 
 # ---------------------------------------------------------------------------
@@ -124,19 +129,7 @@ class GenerationOptions:
     use_examples: bool = True
     model: str | None = None
     max_tokens: int = DEFAULT_MAX_TOKENS
-    thinking_budget: int | None = None
-
-
-@dataclass(frozen=True)
-class Completion:
-    text: str
-    finish_reason: str
-    input_tokens: int
-    output_tokens: int
-
-
-class LLMServiceError(Exception):
-    """The LLM provider failed or returned no usable estimation."""
+    reasoning_effort: ReasoningEffort | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -176,217 +169,6 @@ def system_prompt_for(opts: GenerationOptions) -> str:
     )
 
 
-# ---------------------------------------------------------------------------
-# Provider calls
-# ---------------------------------------------------------------------------
-
-
-@lru_cache
-def _openai_client(api_key: str) -> AsyncOpenAI:
-    return AsyncOpenAI(api_key=api_key)
-
-
-@lru_cache
-def _anthropic_client(api_key: str) -> AsyncAnthropic:
-    return AsyncAnthropic(api_key=api_key)
-
-
-async def _complete_with_openai(
-    api_key: str,
-    model: str,
-    system: str,
-    user: str,
-    max_tokens: int,
-    thinking_budget: int | None,
-) -> Completion:
-    if thinking_budget is not None:
-        log.warning("thinking_budget_ignored", provider="openai", model=model)
-    try:
-        response = await _openai_client(api_key).chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            max_completion_tokens=max_tokens,
-        )
-    except openai.OpenAIError as error:
-        raise LLMServiceError(f"OpenAI request failed: {error}") from error
-    choice, usage = response.choices[0], response.usage
-    return Completion(
-        text=choice.message.content or "",
-        finish_reason=choice.finish_reason,
-        input_tokens=usage.prompt_tokens if usage else 0,
-        output_tokens=usage.completion_tokens if usage else 0,
-    )
-
-
-async def _complete_with_anthropic(
-    api_key: str,
-    model: str,
-    system: str,
-    user: str,
-    max_tokens: int,
-    thinking_budget: int | None,
-) -> Completion:
-    thinking = _anthropic_thinking(thinking_budget, max_tokens)
-    try:
-        response = await _anthropic_client(api_key).messages.create(
-            model=model,
-            max_tokens=max_tokens,
-            system=system,
-            messages=[{"role": "user", "content": user}],
-            **thinking,
-        )
-    except anthropic.AnthropicError as error:
-        raise LLMServiceError(f"Anthropic request failed: {error}") from error
-    return _anthropic_completion(response)
-
-
-def _anthropic_thinking(thinking_budget: int | None, max_tokens: int) -> dict[str, Any]:
-    if thinking_budget is None:
-        return {}
-    if thinking_budget >= max_tokens:
-        raise LLMServiceError("thinking_budget must be lower than max_tokens")
-    return {"thinking": {"type": "enabled", "budget_tokens": thinking_budget}}
-
-
-def _anthropic_completion(response: anthropic.types.Message) -> Completion:
-    if response.stop_reason == "refusal":
-        raise LLMServiceError("Anthropic declined to generate the estimation")
-    return Completion(
-        text="".join(block.text for block in response.content if block.type == "text"),
-        finish_reason=response.stop_reason or "unknown",
-        input_tokens=response.usage.input_tokens,
-        output_tokens=response.usage.output_tokens,
-    )
-
-
-PROVIDERS = {"openai": _complete_with_openai, "anthropic": _complete_with_anthropic}
-
-
-async def _complete(
-    settings: Settings,
-    model: str,
-    system: str,
-    user: str,
-    *,
-    max_tokens: int,
-    thinking_budget: int | None = None,
-) -> Completion:
-    """Send one system + user exchange to the configured provider."""
-    return await PROVIDERS[settings.llm_provider](
-        settings.llm_api_key.get_secret_value(),
-        model,
-        system,
-        user,
-        max_tokens,
-        thinking_budget,
-    )
-
-
-# ---------------------------------------------------------------------------
-# Streaming provider calls
-#
-# Synchronous clients: Streamlit runs the script in a plain thread and
-# `st.write_stream` consumes an ordinary generator.
-# ---------------------------------------------------------------------------
-
-
-@lru_cache
-def _openai_stream_client(api_key: str) -> OpenAI:
-    return OpenAI(api_key=api_key)
-
-
-@lru_cache
-def _anthropic_stream_client(api_key: str) -> Anthropic:
-    return Anthropic(api_key=api_key)
-
-
-def _stream_with_openai(
-    api_key: str,
-    model: str,
-    system: str,
-    messages: Sequence[Message],
-    max_tokens: int,
-    thinking_budget: int | None,
-) -> CompletionStream:
-    if thinking_budget is not None:
-        log.warning("thinking_budget_ignored", provider="openai", model=model)
-    parts: list[str] = []
-    finish_reason, usage = "unknown", None
-    try:
-        chunks = _openai_stream_client(api_key).chat.completions.create(
-            model=model,
-            messages=[{"role": "system", "content": system}, *messages],
-            max_completion_tokens=max_tokens,
-            stream=True,
-            stream_options={"include_usage": True},
-        )
-        for chunk in chunks:
-            usage = chunk.usage or usage  # arrives in a last chunk without choices
-            for choice in chunk.choices:
-                finish_reason = choice.finish_reason or finish_reason
-                if choice.delta.content:
-                    parts.append(choice.delta.content)
-                    yield choice.delta.content
-    except openai.OpenAIError as error:
-        raise LLMServiceError(f"OpenAI request failed: {error}") from error
-    return Completion(
-        text="".join(parts),
-        finish_reason=finish_reason,
-        input_tokens=usage.prompt_tokens if usage else 0,
-        output_tokens=usage.completion_tokens if usage else 0,
-    )
-
-
-def _stream_with_anthropic(
-    api_key: str,
-    model: str,
-    system: str,
-    messages: Sequence[Message],
-    max_tokens: int,
-    thinking_budget: int | None,
-) -> CompletionStream:
-    thinking = _anthropic_thinking(thinking_budget, max_tokens)
-    try:
-        with _anthropic_stream_client(api_key).messages.stream(
-            model=model,
-            max_tokens=max_tokens,
-            system=system,
-            messages=list(messages),
-            **thinking,
-        ) as stream:
-            yield from stream.text_stream
-            response = stream.get_final_message()
-    except anthropic.AnthropicError as error:
-        raise LLMServiceError(f"Anthropic request failed: {error}") from error
-    return _anthropic_completion(response)
-
-
-STREAM_PROVIDERS = {"openai": _stream_with_openai, "anthropic": _stream_with_anthropic}
-
-
-def _stream(
-    settings: Settings,
-    model: str,
-    system: str,
-    messages: Sequence[Message],
-    *,
-    max_tokens: int,
-    thinking_budget: int | None = None,
-) -> CompletionStream:
-    """Stream one system + conversation exchange from the configured provider."""
-    return STREAM_PROVIDERS[settings.llm_provider](
-        settings.llm_api_key.get_secret_value(),
-        model,
-        system,
-        messages,
-        max_tokens,
-        thinking_budget,
-    )
-
-
 def _drain(stream: CompletionStream) -> Completion:
     """Run a stream to its end, discarding the deltas."""
     while True:
@@ -396,22 +178,25 @@ def _drain(stream: CompletionStream) -> Completion:
             return done.value
 
 
+def _user(content: str) -> list[Message]:
+    return [{"role": "user", "content": content}]
+
+
 # ---------------------------------------------------------------------------
 # Main entrypoints
 # ---------------------------------------------------------------------------
 
 
-def _log_start(settings: Settings, model: str, opts: GenerationOptions, **extra: Any) -> None:
+def _log_start(model: str, opts: GenerationOptions, **extra: Any) -> None:
     log.info(
         "generating_estimation",
-        provider=settings.llm_provider,
         model=model,
         preprocessing=opts.preprocessing,
         example_format=opts.example_format,
         num_examples=opts.num_examples,
         use_examples=opts.use_examples,
         max_tokens=opts.max_tokens,
-        thinking_budget=opts.thinking_budget,
+        reasoning_effort=opts.reasoning_effort,
         **extra,
     )
 
@@ -423,9 +208,14 @@ def _requirements(extraction: Completion | None) -> str | None:
     return extraction.text.strip() if extraction else None
 
 
+def _total_cost(calls: Sequence[Completion], asked: str) -> float | None:
+    """Cost of all the calls of a request; None as soon as one of them has no known price."""
+    costs = [completion_cost(call, asked) for call in calls]
+    return None if None in costs else round(sum(costs), 8)
+
+
 def _build_result(
-    settings: Settings,
-    model: str,
+    asked: str,
     extraction: Completion | None,
     completion: Completion,
     t0: float,
@@ -435,20 +225,20 @@ def _build_result(
     if not estimation:
         raise LLMServiceError("The model returned an empty estimation")
     calls = [call for call in (extraction, completion) if call]
+    model = completion.model or asked  # the fallback may have answered
     result = {
         "estimation": estimation,
         "model": model,
-        "provider": settings.llm_provider,
+        "provider": provider_of(model),
         "finish_reason": completion.finish_reason,
         "total_hours": sum_task_hours(estimation),
         "input_tokens": sum(call.input_tokens for call in calls),
         "output_tokens": sum(call.output_tokens for call in calls),
         "latency_ms": round((time.perf_counter() - t0) * 1000),
+        "cost_usd": _total_cost(calls, asked),
         "extracted_requirements": _requirements(extraction),
         **extra,
     }
-    # Both calls of a two-phase request use the same model, so their tokens add up.
-    result["cost_usd"] = call_cost(model, result["input_tokens"], result["output_tokens"])
     record_spend(result["cost_usd"], model=model)
     log.info(
         "estimation_generated",
@@ -463,24 +253,23 @@ async def generate_estimation(
     """Generate a software estimation from a meeting transcription using the configured LLM."""
     check_budget()
     opts = opts or GenerationOptions()
-    settings = get_settings()
-    model = opts.model or settings.llm_model
-    complete = partial(_complete, settings, model, max_tokens=opts.max_tokens)
+    model = opts.model or get_settings().llm_model
+    complete = partial(llm_wrapper.complete, model, max_tokens=opts.max_tokens)
     t0 = time.perf_counter()
 
-    _log_start(settings, model, opts)
+    _log_start(model, opts)
 
     extraction = (
-        await complete(EXTRACTION_SYSTEM_PROMPT, transcription)
+        await complete(EXTRACTION_SYSTEM_PROMPT, _user(transcription))
         if opts.preprocessing == "two_phase"
         else None
     )
     completion = await complete(
         system_prompt_for(opts),
-        _requirements(extraction) or transcription,
-        thinking_budget=opts.thinking_budget,
+        _user(_requirements(extraction) or transcription),
+        reasoning_effort=opts.reasoning_effort,
     )
-    return _build_result(settings, model, extraction, completion, t0)
+    return _build_result(model, extraction, completion, t0)
 
 
 class EstimationStream:
@@ -513,11 +302,10 @@ def _estimation_deltas(
     messages: list[Message], opts: GenerationOptions
 ) -> Generator[str, None, dict[str, Any]]:
     check_budget()  # runs when iteration starts: nothing has been sent yet
-    settings = get_settings()
-    model = opts.model or settings.llm_model
-    stream = partial(_stream, settings, model, max_tokens=opts.max_tokens)
+    model = opts.model or get_settings().llm_model
+    stream = partial(llm_wrapper.stream, model, max_tokens=opts.max_tokens)
     t0 = time.perf_counter()
-    _log_start(settings, model, opts, turns=len(messages), streaming=True)
+    _log_start(model, opts, turns=len(messages), streaming=True)
 
     extraction = (
         _drain(stream(EXTRACTION_SYSTEM_PROMPT, messages[-1:]))
@@ -528,7 +316,7 @@ def _estimation_deltas(
         messages = [*messages[:-1], {**messages[-1], "content": requirements}]
 
     first_token_ms = None
-    deltas = stream(system_prompt_for(opts), messages, thinking_budget=opts.thinking_budget)
+    deltas = stream(system_prompt_for(opts), messages, reasoning_effort=opts.reasoning_effort)
     while True:
         try:
             delta = next(deltas)
@@ -538,6 +326,4 @@ def _estimation_deltas(
         if first_token_ms is None:
             first_token_ms = round((time.perf_counter() - t0) * 1000)
         yield delta
-    return _build_result(
-        settings, model, extraction, completion, t0, first_token_ms=first_token_ms
-    )
+    return _build_result(model, extraction, completion, t0, first_token_ms=first_token_ms)

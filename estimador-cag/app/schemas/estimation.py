@@ -4,7 +4,11 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from app.context.examples import ExampleFormat
-from app.services.llm_service import DEFAULT_MAX_TOKENS, PreprocessingMode
+from app.services.llm_service import (
+    DEFAULT_MAX_TOKENS,
+    PreprocessingMode,
+    ReasoningEffort,
+)
 
 
 class EstimationRequest(BaseModel):
@@ -31,19 +35,22 @@ class EstimationRequest(BaseModel):
         description="Inject past estimations. Set to false to compare against no context.",
     )
     model: str | None = Field(
-        default=None, description="Model to use instead of LLM_MODEL."
+        default=None,
+        description=(
+            "Model to use instead of LLM_MODEL, as LiteLLM names it: 'gpt-4o', "
+            "'anthropic/claude-haiku-4-5'. A model chosen here has no fallback."
+        ),
     )
     max_tokens: int = Field(
         default=DEFAULT_MAX_TOKENS,
         ge=1,
         description="Maximum tokens the model may generate.",
     )
-    thinking_budget: int | None = Field(
+    reasoning_effort: ReasoningEffort | None = Field(
         default=None,
-        ge=1024,
         description=(
-            "Thinking tokens for Anthropic models that accept a budget, such as "
-            "claude-haiku-4-5. Ignored by OpenAI."
+            "How hard a reasoning model thinks before answering. A model that does "
+            "not reason ignores it."
         ),
     )
     evaluate: bool = Field(

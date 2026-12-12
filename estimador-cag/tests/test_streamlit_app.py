@@ -257,11 +257,11 @@ def test_a_call_to_a_model_without_a_price_shows_no_cost(app, monkeypatch):
 def provider(monkeypatch):
     """Run the real service behind the API, with the provider answering 800 + 90 tokens."""
 
-    def fake_stream(settings, model, system, messages, *, max_tokens, thinking_budget=None):
+    def fake_stream(model, system, messages, *, max_tokens, reasoning_effort=None):
         yield BASIC
         return Completion(BASIC, "stop", 800, 90)
 
-    monkeypatch.setattr(llm_service, "_stream", fake_stream)
+    monkeypatch.setattr(llm_service.llm_wrapper, "stream", fake_stream)
 
 
 def _open() -> AppTest:

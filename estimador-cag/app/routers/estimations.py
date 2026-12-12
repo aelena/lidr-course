@@ -38,7 +38,7 @@ def _options(request: EstimationRequest) -> GenerationOptions:
         use_examples=request.use_examples,
         model=request.model,
         max_tokens=request.max_tokens,
-        thinking_budget=request.thinking_budget,
+        reasoning_effort=request.reasoning_effort,
     )
 
 

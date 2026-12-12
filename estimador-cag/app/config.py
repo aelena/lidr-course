@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     anthropic_api_key: SecretStr | None = None
     llm_provider: Literal["openai", "anthropic"] = "openai"
     llm_model: str = "gpt-4o-mini"
+    # Model that answers when LLM_MODEL keeps failing, named as LiteLLM names it:
+    # "gpt-4o", "anthropic/claude-haiku-4-5". None = no fallback.
+    llm_fallback_model: str | None = None
+    llm_timeout_seconds: float = Field(default=30, gt=0)
+    llm_retries: int = Field(default=2, ge=0)
     app_env: str = "development"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "DEBUG"
     # Spending thresholds, global to the service; None switches a threshold off.
@@ -27,7 +32,7 @@ class Settings(BaseSettings):
     budget_action: Literal["block", "warn"] = "block"
     cost_alert_usd: float | None = Field(default=None, ge=0)
 
-    @field_validator("daily_budget_usd", "cost_alert_usd", mode="before")
+    @field_validator("daily_budget_usd", "cost_alert_usd", "llm_fallback_model", mode="before")
     @classmethod
     def blank_means_unset(cls, value: object) -> object:
         """`DAILY_BUDGET_USD=` in .env is the same as leaving the variable out."""
@@ -46,9 +51,11 @@ class Settings(BaseSettings):
     @property
     def llm_api_key(self) -> SecretStr | None:
         """API key of the provider selected in LLM_PROVIDER."""
-        if self.llm_provider == "openai":
-            return self.openai_api_key
-        return self.anthropic_api_key
+        return self.api_key_for(self.llm_provider)
+
+    def api_key_for(self, provider: str) -> SecretStr | None:
+        """API key of a provider; None for a provider the service has no key for."""
+        return {"openai": self.openai_api_key, "anthropic": self.anthropic_api_key}.get(provider)
 
 
 @lru_cache
@@ -83,3 +90,5 @@ def configure_logging() -> None:
     )
     # Third-party libraries (uvicorn, httpx) still log through the standard library.
     logging.basicConfig(level=level)
+    # LiteLLM announces every call at INFO; the wrapper already logs each one as `llm_call`.
+    logging.getLogger("LiteLLM").setLevel(max(level, logging.WARNING))

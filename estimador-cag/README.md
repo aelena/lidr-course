@@ -13,7 +13,7 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 - Interfaz de chat en Streamlit, cliente HTTP de la API: se pega la transcripción, la estimación aparece en streaming según la escribe el modelo y se puede seguir preguntando sobre ella.
 - Panel lateral de solo lectura con el system prompt, las estimaciones de ejemplo inyectadas, las métricas y el coste de la última llamada, y el gasto del día.
 - Endpoint `POST /api/v1/estimate` que recibe una transcripción y devuelve la estimación en markdown.
-- Proveedor configurable: OpenAI o Anthropic, elegido con `LLM_PROVIDER`.
+- Una sola capa de acceso a los modelos, sobre [LiteLLM](https://docs.litellm.ai/): cambiar de proveedor es cambiar la configuración, con reintentos, tiempo máximo y un modelo de respaldo que responde cuando el principal falla.
 - Tres formas de tratar una transcripción con ruido: enviarla tal cual, dar instrucciones de limpieza en el prompt, o extraer antes los requisitos con una primera llamada.
 - Validación opcional de cada estimación: estructura, sumas de horas y costes, y respuestas cortadas.
 - Endpoint `POST /api/v1/estimate/stream`, que envía la estimación por Server-Sent Events según la escribe el modelo.
@@ -43,8 +43,8 @@ flowchart TB
     subgraph FASE2["FASE 2 · Inferencia — dinámico, una vez por petición"]
         direction LR
         U["<b>⑤ Petición del usuario</b><br/><i>app/schemas/estimation.py</i><br/>transcription<br/>preprocessing<br/>EstimationRequest<br/><i>solo esto cambia entre llamadas</i>"]
-        M["<b>⑥ _complete_with_openai() · _complete_with_anthropic()</b><br/>messages = [<br/>role: system → content: ⟨ cache ⟩<br/>role: user → content: ⟨ transcription ⟩<br/>]"]
-        L["<b>⑦ Llamada al modelo</b><br/><i>LLM provider</i><br/>chat.completions<br/>messages.create"]
+        M["<b>⑥ llm_wrapper.complete() · stream()</b><br/><i>app/services/llm_wrapper.py</i><br/>messages = [<br/>role: system → content: ⟨ cache ⟩<br/>role: user → content: ⟨ transcription ⟩<br/>]"]
+        L["<b>⑦ Llamada al modelo</b><br/><i>LiteLLM → proveedor</i><br/>LLM_MODEL y, si falla,<br/>LLM_FALLBACK_MODEL"]
         R["<b>⑧ Respuesta estructurada</b><br/>EstimationResponse"]
         U --> M
         M --> L
@@ -93,7 +93,9 @@ flowchart TB
     end
 
     subgraph SERVICE["SERVICE LAYER"]
-        LLM["<i>app/services/llm_service.py</i><br/><b>generate_estimation() · build_system_prompt()</b><br/>_complete_with_openai() · _complete_with_anthropic()<br/><i>build del prompt · llamada al proveedor · unpack de la respuesta (text + usage + finish_reason)</i>"]
+        direction LR
+        LLM["<i>app/services/llm_service.py</i><br/><b>generate_estimation() · build_system_prompt()</b><br/><i>build del prompt · preprocesado · coste y métricas de la petición</i>"]
+        WRAPPER["<i>app/services/llm_wrapper.py</i><br/><b>complete() · stream()</b><br/><i>única puerta a los modelos: reintentos · timeout · modelo de respaldo · log llm_call</i>"]
     end
 
     subgraph CONTEXT["CONTEXT"]
@@ -104,13 +106,14 @@ flowchart TB
         EVAL["<i>app/services/evaluation.py</i><br/><b>evaluate_estimation_structure(estimation, finish_reason)</b><br/><i>→ { is_valid, task_count, checks, issues }</i><br/>6 checks deterministas, 8 si hay costes · no llama al LLM"]
     end
 
-    EXTERNAL["<b>EXTERNAL · OpenAI / Anthropic</b><br/>chat.completions<br/>messages<br/><i>coste · latencia</i>"]
+    EXTERNAL["<b>EXTERNAL · LiteLLM → OpenAI / Anthropic / …</b><br/>LLM_MODEL<br/>LLM_FALLBACK_MODEL si el principal falla<br/><i>coste · latencia</i>"]
 
     CLIENT --> ROUTER
     ROUTER -. valida con .- SCHEMAS
     ROUTER --> LLM
     EXAMPLES --> LLM
-    LLM --> EXTERNAL
+    LLM --> WRAPPER
+    WRAPPER --> EXTERNAL
     ROUTER -- "si evaluate" --> EVAL
 
     classDef api stroke:#3b82f6,stroke-width:3px
@@ -119,7 +122,7 @@ flowchart TB
     classDef validation stroke:#f59e0b,stroke-width:3px
     classDef external stroke:#ef4444,stroke-width:3px
     class ROUTER,SCHEMAS api
-    class LLM service
+    class LLM,WRAPPER service
     class EXAMPLES context
     class EVAL validation
     class EXTERNAL external
@@ -153,6 +156,9 @@ cp .env.example .env
 | `ANTHROPIC_API_KEY` | API key de Anthropic | Sin valor; obligatoria si `LLM_PROVIDER=anthropic` |
 | `LLM_PROVIDER` | Proveedor a utilizar: `openai` o `anthropic` | `openai` |
 | `LLM_MODEL` | Modelo a utilizar | `gpt-4o-mini` |
+| `LLM_FALLBACK_MODEL` | Modelo de respaldo, que responde cuando `LLM_MODEL` falla. Con el nombre que le da LiteLLM: `gpt-4o`, `anthropic/claude-haiku-4-5`. Ver [Proveedores, reintentos y modelo de respaldo](#proveedores-reintentos-y-modelo-de-respaldo) | Sin valor: no hay respaldo |
+| `LLM_TIMEOUT_SECONDS` | Segundos que se espera a un modelo antes de dar la llamada por fallida | `30` |
+| `LLM_RETRIES` | Reintentos de una llamada fallida antes de pasar al modelo de respaldo | `2` |
 | `APP_ENV` | Entorno de ejecución | `development` |
 | `LOG_LEVEL` | Nivel de logging (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) | `DEBUG` |
 | `DAILY_BUDGET_USD` | Presupuesto diario en USD para todo el servicio. Ver [Coste y presupuesto diario](#coste-y-presupuesto-diario) | Sin valor: no hay presupuesto |
@@ -160,7 +166,7 @@ cp .env.example .env
 | `COST_ALERT_USD` | Coste en USD a partir del cual una sola respuesta deja un aviso en el log | Sin valor: no hay aviso |
 | `ESTIMATOR_API_BASE_URL` | Dirección de la API. Solo la usa la interfaz de chat | `http://127.0.0.1:8000` |
 
-La aplicación no arranca si falta la clave del proveedor seleccionado, ni si un umbral de gasto tiene un valor que no es válido. Si cambias a Anthropic, cambia también `LLM_MODEL` (por ejemplo, `claude-haiku-4-5`).
+La aplicación no arranca si falta la clave del proveedor seleccionado, ni si un umbral de gasto tiene un valor que no es válido. Si cambias a Anthropic, cambia también `LLM_MODEL` (por ejemplo, `claude-haiku-4-5`). El modelo de respaldo necesita la clave de su propio proveedor: si falta, la API arranca igual, avisa en el log (`fallback_without_api_key`) y funciona sin respaldo.
 
 `.env` está en `.gitignore`: las claves no se versionan.
 
@@ -177,7 +183,7 @@ flowchart LR
     B["Navegador"] --> S["<b>Interfaz de chat</b><br/>streamlit_app.py · ui/api_client.py<br/><i>sin API key, no llama al LLM</i>"]
     S -- "HTTP · SSE<br/>POST /api/v1/estimate/stream<br/>GET /api/v1/context<br/>GET /api/v1/usage" --> A["<b>API</b><br/>FastAPI · app/<br/><i>prompt CAG, API key, validación</i>"]
     C["curl · Swagger · otros clientes"] --> A
-    A --> L["OpenAI / Anthropic"]
+    A -- "LiteLLM" --> L["OpenAI / Anthropic / …"]
 ```
 
 Todo lo que llega al modelo pasa por la API. Así, lo que la API añada (reintentos, cambio de proveedor, cache, control de coste) vale para cualquier cliente, incluido el chat.
@@ -254,9 +260,9 @@ Solo `transcription` es obligatorio. El resto de campos del cuerpo ajustan cómo
 | `use_examples` | Inyecta las estimaciones anteriores; `false` permite comparar sin contexto | `true` |
 | `num_examples` | Máximo de estimaciones anteriores a inyectar | `3` |
 | `example_format` | Formato de los ejemplos en el prompt: `markdown` o `json` | `markdown` |
-| `model` | Modelo a usar en lugar de `LLM_MODEL` | `LLM_MODEL` |
+| `model` | Modelo a usar en lugar de `LLM_MODEL`, con el nombre que le da LiteLLM (`gpt-4o`, `anthropic/claude-haiku-4-5`). Un modelo elegido aquí no tiene respaldo | `LLM_MODEL` |
 | `max_tokens` | Máximo de tokens que puede generar el modelo | `4096` |
-| `thinking_budget` | Tokens de razonamiento para modelos de Anthropic que aceptan presupuesto (por ejemplo, `claude-haiku-4-5`). OpenAI lo ignora | sin razonamiento |
+| `reasoning_effort` | Cuánto razona el modelo antes de responder: `low`, `medium` o `high`. Un modelo que no razona (por ejemplo, `gpt-4o-mini`) lo ignora | sin razonamiento |
 | `evaluate` | Añade a la respuesta, en `validation`, una comprobación de la estructura de la estimación | `false` |
 
 Modos de `preprocessing`:
@@ -274,7 +280,9 @@ Con `"evaluate": true`, `validation` indica si la estimación tiene desglose de 
 - `PROMPT_OUTPUT_BASIC` (activa): pide una estimación sin fijar la estructura, así que el modelo imita la de los ejemplos.
 - `PROMPT_OUTPUT_STRUCTURED`: fija resumen, tabla de tareas con horas y coste en EUR, totales, y riesgos y supuestos.
 
-Para cambiarla, edita `ACTIVE_OUTPUT_PROMPT`. ### Tarifas
+Para cambiarla, edita `ACTIVE_OUTPUT_PROMPT`.
+
+### Tarifas
 
 El prompt de sistema da tarifas de referencia en EUR por hora, sin IVA, y los ejemplos están valorados con las mismas:
 
@@ -324,7 +332,7 @@ Todos los errores de la API siguen [Problem Details (RFC 9457)](https://www.rfc-
 |---|---|---|
 | `422` | `urn:estimador-cag:problem:validation-error` | El cuerpo no es válido. `errors` lleva una entrada por campo, con un puntero JSON al campo (`/history/0/role`) |
 | `429` | `urn:estimador-cag:problem:budget-exceeded` | El gasto del día ha alcanzado `DAILY_BUDGET_USD` y `BUDGET_ACTION` es `block`. `detail` trae lo gastado y el límite, y la cabecera `Retry-After`, los segundos que faltan para las 00:00 UTC |
-| `502` | `urn:estimador-cag:problem:llm-provider-error` | El proveedor de LLM falla o no devuelve una estimación utilizable. `detail` trae su mensaje |
+| `502` | `urn:estimador-cag:problem:llm-provider-error` | Fallan el modelo y, si lo hay, su respaldo, o no devuelven una estimación utilizable. `detail` nombra los modelos que se intentaron y trae el mensaje del último |
 | `404`, `405`… | `about:blank` | Errores HTTP genéricos: el título es el del propio estado |
 | `500` | `about:blank` | Fallo inesperado. La causa va al log, no a la respuesta |
 
@@ -377,9 +385,37 @@ stream.result  # mismas claves que la respuesta del endpoint, más first_token_m
 
 Recibe la conversación completa (mensajes `user` y `assistant` alternados, el último del usuario), de modo que se puede seguir preguntando sobre una estimación. Construye el mismo mensaje de sistema que el endpoint, acepta las mismas opciones (`GenerationOptions`) y no llama al proveedor hasta que se empieza a iterar. `first_token_ms` es el tiempo hasta el primer fragmento; `latency_ms`, el total.
 
+### Proveedores, reintentos y modelo de respaldo
+
+Ninguna parte del servicio llama al SDK de un proveedor. Todas las llamadas pasan por `app/services/llm_wrapper.py`, que habla con [LiteLLM](https://docs.litellm.ai/): la misma petición sirve para OpenAI, Anthropic o cualquier otro proveedor que LiteLLM conozca, y la respuesta vuelve siempre con la misma forma (texto, `finish_reason`, tokens de entrada y de salida). Cambiar de proveedor es cambiar `LLM_PROVIDER` y `LLM_MODEL`; el código que construye el prompt y el que calcula el coste no se enteran.
+
+Lo que el wrapper hace con cada llamada:
+
+```mermaid
+flowchart LR
+    S["llm_service<br/><i>prompt + conversación</i>"] --> P["<b>LLM_MODEL</b><br/>hasta LLM_RETRIES reintentos<br/>LLM_TIMEOUT_SECONDS por intento"]
+    P -- "responde" --> OK["Completion<br/><i>texto · finish_reason · tokens · modelo que respondió</i>"]
+    P -- "sigue fallando" --> F["<b>LLM_FALLBACK_MODEL</b><br/>mismos reintentos y timeout"]
+    F -- "responde" --> OK
+    F -- "falla también" --> E["502 · llm-provider-error"]
+    OK --> T["log <b>llm_call</b><br/><i>modelo · tokens · coste · latencia · fallback</i>"]
+```
+
+- **Reintentos y tiempo máximo.** Una llamada que falla se reintenta hasta `LLM_RETRIES` veces, y cada intento espera como mucho `LLM_TIMEOUT_SECONDS`.
+- **Modelo de respaldo.** Si `LLM_MODEL` sigue fallando, la misma petición va a `LLM_FALLBACK_MODEL`, que puede ser de otro proveedor (`anthropic/claude-haiku-4-5`) o del mismo (`gpt-4o`). `model` y `provider` de la respuesta dicen quién contestó de verdad, y el coste se calcula con el precio de ese modelo.
+- **Un modelo pedido en la petición no tiene respaldo.** Quien envía `"model": "gpt-4o"` quiere comparar ese modelo: recibe su respuesta o un error, no la de otro.
+- **En streaming, el respaldo solo entra si todavía no se ha escrito nada.** Si el modelo falla al empezar, responde el de respaldo; si se corta a mitad de respuesta, el stream termina con un evento `error`: media estimación de un modelo no la continúa otro.
+- **`reasoning_effort`** viaja a los modelos que razonan y LiteLLM lo descarta para los que no, en lugar de rechazar la petición.
+
+El proveedor de un modelo se lee de su nombre: el prefijo si lo lleva (`anthropic/…`, `gemini/…`), `anthropic` para los `claude-…`, `openai` para los `gpt-…`, y `LLM_PROVIDER` en otro caso. Las claves son `OPENAI_API_KEY` y `ANTHROPIC_API_KEY`; para otro proveedor habría que añadir su clave a `app/config.py`.
+
+Cada llamada deja en el log un evento `llm_call` con el modelo que respondió, el proveedor, si fue el respaldo, los tokens, el coste y la latencia; cada intento fallido deja un `llm_call_failed` con el tipo de error.
+
+Comprobado contra OpenAI: llamada completa, streaming con tokens y `finish_reason` reales, `reasoning_effort` descartado por `gpt-4o-mini`, y respaldo forzado con un modelo principal que no existe. El respaldo hacia Anthropic llega al proveedor, pero no se ha visto completar una respuesta: la cuenta de prueba no tenía saldo.
+
 ### Coste y presupuesto diario
 
-Cada respuesta lleva `cost_usd`: el coste en USD de la petición, en `/estimate` y en el evento `done` del stream. Se calcula después de la llamada, con los tokens de entrada y de salida que informa el proveedor y una tabla de precios por millón de tokens (`app/services/costs.py`). Con `two_phase` incluye también la llamada de extracción. No se cuentan tokens antes de llamar al modelo.
+Cada respuesta lleva `cost_usd`: el coste en USD de la petición, en `/estimate` y en el evento `done` del stream. Se calcula después de la llamada, con los tokens de entrada y de salida que informa el proveedor y una tabla de precios por millón de tokens (`app/services/costs.py`). Con `two_phase` incluye también la llamada de extracción, y si respondió el modelo de respaldo se usa su precio. No se cuentan tokens antes de llamar al modelo.
 
 | Modelo | Entrada (USD por millón de tokens) | Salida (USD por millón de tokens) |
 |---|---|---|
@@ -464,7 +500,8 @@ estimador-cag/
 │   ├── schemas/
 │   │   └── estimation.py    # Schemas de request y response
 │   ├── services/
-│   │   ├── llm_service.py   # Construcción del prompt y llamada al LLM (completa o en streaming)
+│   │   ├── llm_service.py   # Construcción del prompt y orquestación de una estimación (completa o en streaming)
+│   │   ├── llm_wrapper.py   # Única puerta a los modelos (LiteLLM): reintentos, timeout y modelo de respaldo
 │   │   ├── costs.py         # Tabla de precios y coste de una llamada
 │   │   ├── budget.py        # Gasto del día, presupuesto diario y aviso por respuesta cara
 │   │   └── evaluation.py    # Validación de la estructura de una estimación
@@ -498,7 +535,7 @@ El proyecto crece sesión a sesión. [docs/sesiones](docs/sesiones/README.md) gu
 uv run pytest
 ```
 
-Los tests no llaman al LLM: sustituyen el servicio por un doble, así que no necesitan API key ni consumen tokens. La interfaz de chat se prueba con `AppTest`, de Streamlit, sin abrir un navegador ni un servidor: habla por HTTP con la aplicación FastAPI en el mismo proceso, así que esos tests recorren interfaz, cliente, endpoint y formato SSE.
+Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un doble, así que no necesitan API key ni consumen tokens. La interfaz de chat se prueba con `AppTest`, de Streamlit, sin abrir un navegador ni un servidor: habla por HTTP con la aplicación FastAPI en el mismo proceso, así que esos tests recorren interfaz, cliente, endpoint y formato SSE.
 
 Hay además un test de evaluación que sí llama al proveedor configurado en `.env`. Solo se ejecuta si se pide:
 

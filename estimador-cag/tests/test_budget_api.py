@@ -21,17 +21,17 @@ def provider_calls(monkeypatch) -> list[str]:
     """Answer every provider call, complete or streamed, and record its model."""
     calls = []
 
-    async def fake_complete(settings, model, system, user, *, max_tokens, thinking_budget=None):
+    async def fake_complete(model, system, messages, *, max_tokens, reasoning_effort=None):
         calls.append(model)
         return Completion(BASIC, "stop", 800, 90)
 
-    def fake_stream(settings, model, system, messages, *, max_tokens, thinking_budget=None):
+    def fake_stream(model, system, messages, *, max_tokens, reasoning_effort=None):
         calls.append(model)
         yield BASIC
         return Completion(BASIC, "stop", 800, 90)
 
-    monkeypatch.setattr(llm_service, "_complete", fake_complete)
-    monkeypatch.setattr(llm_service, "_stream", fake_stream)
+    monkeypatch.setattr(llm_service.llm_wrapper, "complete", fake_complete)
+    monkeypatch.setattr(llm_service.llm_wrapper, "stream", fake_stream)
     return calls
 
 

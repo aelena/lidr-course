@@ -19,6 +19,7 @@ async def lifespan(app: FastAPI):
         environment=settings.app_env,
         provider=settings.llm_provider,
         model=settings.llm_model,
+        fallback_model=settings.llm_fallback_model,
     )
     yield
     log.info("application_shutdown")

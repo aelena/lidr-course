@@ -19,21 +19,21 @@ def _stub_streams(monkeypatch, *texts, finish_reason="stop"):
     calls = []
     answers = iter(texts)
 
-    def fake_stream(settings, model, system, messages, *, max_tokens, thinking_budget=None):
+    def fake_stream(model, system, messages, *, max_tokens, reasoning_effort=None):
         calls.append(
             {
                 "model": model,
                 "system": system,
                 "messages": list(messages),
                 "max_tokens": max_tokens,
-                "thinking_budget": thinking_budget,
+                "reasoning_effort": reasoning_effort,
             }
         )
         text = next(answers)
         yield from _chunks(text)
         return Completion(text, finish_reason, 800, 90)
 
-    monkeypatch.setattr(llm_service, "_stream", fake_stream)
+    monkeypatch.setattr(llm_service.llm_wrapper, "stream", fake_stream)
     return calls
 
 
