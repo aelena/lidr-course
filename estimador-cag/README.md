@@ -205,7 +205,9 @@ docker compose up -d
 
 ### Formulario
 
-![El formulario con una estimación en tabla de fases y, a la izquierda, las métricas de la llamada](docs/capturas/02-estimacion.png)
+![Se envía el formulario y la estimación se va escribiendo en streaming hasta quedar como una tabla de fases, con las métricas de la llamada en el panel lateral](docs/capturas/estimacion.gif)
+
+Grabado por los [tests en el navegador](#tests-en-el-navegador), con un modelo simulado.
 
 El formulario tiene los cuatro campos del contrato de la API y uno más para elegir la versión del prompt:
 
@@ -624,7 +626,7 @@ estimador-cag/
 │   │   └── budget.py        # Gasto del día, presupuesto diario y aviso por respuesta cara
 ├── badges/tests.json        # Datos del badge de tests del README; los escribe la suite
 ├── docs/sesiones/            # Enunciado y criterios de aceptación de cada sesión
-├── docs/capturas/            # Capturas y vídeo del formulario, sacados de los tests en el navegador
+├── docs/capturas/            # Capturas y GIF del formulario, sacados de los tests en el navegador
 ├── tests/                   # Tests unitarios y de integración: no abren navegador ni llaman al modelo
 ├── e2e/                     # Tests en un navegador real, con Playwright
 ├── .env.example
@@ -689,11 +691,20 @@ La API corre en un hilo del propio proceso de tests, y por eso el modelo se pued
 
 Comprueban lo que solo se ve en un navegador: que la página es un formulario con sus cuatro campos, que la respuesta en streaming acaba pintada como una tabla HTML, que el panel lateral muestra las cifras enteras, que las opciones elegidas con el ratón llegan al modelo como el prompt esperado y que un error de la API se lee en la página. Ya han servido: la primera ejecución enseñó que el coste y una etiqueta salían cortados en el panel lateral y que dos líneas de la estimación se pintaban pegadas, cosas que `AppTest` no ve porque no dibuja nada.
 
-Cada ejecución deja capturas en `e2e-results/capturas/` (ignorado por git). Las de `docs/capturas/` son copias de una ejecución, hechas a mano, junto con un [vídeo de una estimación escribiéndose](docs/capturas/demo.webm). El texto de la estimación que se ve en ellas es el del modelo simulado.
+Cada ejecución deja capturas en `e2e-results/capturas/` (ignorado por git). Las imágenes de `docs/capturas/` salen de una ejecución y se copian a mano; el texto de la estimación que se ve en ellas es el del modelo simulado.
 
-| El formulario | Una descripción demasiado corta |
-|---|---|
-| ![El formulario vacío](docs/capturas/01-formulario.png) | ![El problema que devuelve la API, en la página](docs/capturas/03-descripcion-corta.png) |
+Los GIF de este README son los vídeos de dos tests, grabados despacio y convertidos con ffmpeg:
+
+```bash
+E2E_PAUSE=0.12 uv run pytest e2e --video on --output e2e-results/gif --slowmo 350 -k "rendered_table or too_short"
+ffmpeg -ss 0.6 -i video.webm -vf "fps=8,scale=900:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none" estimacion.gif
+```
+
+`E2E_PAUSE` son los segundos que el modelo simulado espera entre fragmento y fragmento, y `--slowmo`, los milisegundos entre una acción del navegador y la siguiente.
+
+| El formulario | Una estimación terminada | Una descripción demasiado corta |
+|---|---|---|
+| ![El formulario vacío](docs/capturas/01-formulario.png) | ![La estimación en tabla de fases](docs/capturas/02-estimacion.png) | ![Se envía una descripción de siete caracteres y la página muestra el problema que devuelve la API](docs/capturas/descripcion-corta.gif) |
 
 En GitHub Actions hay un job aparte, `e2e`, que los ejecuta y guarda capturas y vídeos como artefacto de la ejecución.
 

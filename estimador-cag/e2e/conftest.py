@@ -16,6 +16,7 @@ from pathlib import Path
 import httpx
 import pytest
 import uvicorn
+from playwright.sync_api import expect
 
 # Importing the unit tests' conftest fixes the settings (no real key, no Redis) before the app loads.
 from tests.conftest import ANSWER, BODY
@@ -26,10 +27,14 @@ from app.main import app  # noqa: E402
 from app.services import budget, llm_service  # noqa: E402
 from app.services.llm_service import Completion  # noqa: E402
 
+# A cold Streamlit, or a recording slowed down on purpose, needs more than the default 5 s.
+expect.set_options(timeout=15_000)
+
 PROJECT = Path(__file__).parent.parent
 SHOTS = PROJECT / "e2e-results" / "capturas"
 PIECE = 24  # characters per streamed delta
-PAUSE = 0.03  # seconds between deltas: slow enough to see the text being written
+# Seconds between deltas. E2E_PAUSE slows the writing down for a recording worth watching.
+PAUSE = float(os.getenv("E2E_PAUSE", "0.03"))
 
 
 def _free_port() -> int:
