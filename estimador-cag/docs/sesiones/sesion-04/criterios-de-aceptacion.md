@@ -1,0 +1,56 @@
+# Sesión 04 · Criterios de aceptación
+
+Rama `estimador-sesion04`. Enunciado: [enunciado.md](enunciado.md). Referencia del curso: ramas `session_4` (ejercicio resuelto) y `session_4_live` (tras la clase) de `external/ai-engineering`, revisadas el 2026-12-12.
+
+Estados: ✅ cumplido · ⏳ pendiente · 🎓 aplazado a la clase en vivo.
+
+## Del enunciado
+
+| ID | Criterio | Estado | Evidencia |
+|---|---|---|---|
+| E1 | Contrato tipado con Pydantic v2: `ProjectType`, `DetailLevel`, `OutputFormat`, `EstimationRequest` (`description` de 20 a 2000 caracteres y los tres enums) y `EstimationResponse` (`text`, `prompt_version`) | ⏳ | |
+| E2 | El cliente Streamlit es un formulario (`st.form`) que produce un `EstimationRequest` y lo envía a la API; ya no es un chat | ⏳ | |
+| E3 | Estructura `app/prompts/loader.py` y `app/prompts/estimation/v1/{system,user,examples}.j2` | ⏳ | |
+| E4 | `system.j2`: rol, instrucciones generales, bloque condicional por `output_format`, bloque condicional por `detail_level`, e incluye `examples.j2` con `{% include %}` | ⏳ | |
+| E5 | `user.j2` envuelve la descripción del proyecto en `<project_description>` | ⏳ | |
+| E6 | `examples.j2`: dos o tres ejemplos few-shot de estimaciones bien formadas, de proyectos propios | ⏳ | |
+| E7 | `render_estimation_prompt(request, version="v1") -> tuple[str, str]`, con `Environment` de Jinja2, `StrictUndefined`, `trim_blocks=True` y `lstrip_blocks=True`; cambiar de versión no toca el resto del código | ⏳ | |
+| E8 | `POST /estimate` acepta un `EstimationRequest`, renderiza el prompt con el loader, llama al modelo con `system` y `user` en mensajes separados y devuelve `text` y `prompt_version` | ⏳ | |
+| E9 | El wrapper de la sesión 03 se mantiene: siguen funcionando el respaldo, la cache de coincidencia exacta, el streaming y la traza `llm_call` | ⏳ | |
+| E10 | Tests del template, sin llamar a ninguna API: la descripción aparece literal dentro de `<project_description>`; la palabra clave de `phases_table` está con ese formato y no con `narrative`; la instrucción de listar asunciones por fase está con `detailed` y no con `summary` | ⏳ | |
+| E11 | README actualizado: cómo se levanta y cómo se ejecutan los tests | ⏳ | |
+
+## Bonus del enunciado
+
+| ID | Criterio | Estado | Evidencia |
+|---|---|---|---|
+| B1 | Versionado real: un `v2/` con una variación deliberada del prompt, y el endpoint acepta `?prompt_version=v2` | ⏳ | |
+| B2 | `reference_projects: list[ReferenceProject] \| None` en el schema, recorrido en el template con `{% for %}` cuando está presente | ⏳ | |
+| B3 | El loader emite con structlog un evento por render, con la versión del prompt y un hash del contenido | ⏳ | |
+
+## Acordados además
+
+| ID | Criterio | Estado | Evidencia |
+|---|---|---|---|
+| A1 | Los ejemplos few-shot se escriben en el formato de salida que pide la petición, para que el modelo no mezcle el formato de los ejemplos con el de las instrucciones (pasaba en la sesión 03) | ⏳ | |
+| A2 | Lo que la API ya daba en la sesión 03 sigue en la respuesta: modelo, proveedor, `finish_reason`, tokens, latencia, `cost_usd` y `cache_hit`; presupuesto diario y `GET /api/v1/usage` | ⏳ | |
+| A3 | El formulario sigue mostrando la respuesta en streaming (`POST /api/v1/estimate/stream`) y el panel lateral, el prompt que se envía | ⏳ | |
+
+## Aplazados a la clase en vivo
+
+El enunciado los reserva para el directo; están en `session_4_live`:
+
+| ID | Criterio | Estado |
+|---|---|---|
+| V1 | Salida estructurada: forzar JSON en la respuesta del modelo | 🎓 |
+| V2 | Validación con guardrails, de entrada y de salida | 🎓 |
+| V3 | Cache semántica de respuestas | 🎓 |
+
+## Diferencias conscientes con la referencia
+
+- **Ejemplos como datos.** La referencia escribe los tres ejemplos a mano dentro de `examples.j2`, siempre como tabla de fases, sea cual sea el formato pedido. Aquí cada versión del prompt tiene sus ejemplos en `examples.json` y `examples.j2` los recorre y los escribe en el formato de la petición (A1).
+- **Un entorno Jinja2 por versión.** En la referencia `system.j2` incluye `estimation/v1/examples.j2`, con la versión escrita dentro de la plantilla; aquí cada versión se carga desde su carpeta y la plantilla incluye `examples.j2` a secas, así que copiar `v1/` a `v2/` no obliga a editar rutas.
+- **Longitud de `description`.** El enunciado pide como máximo 2000 caracteres y es lo que valida la API; la referencia lo sube a 80000 para admitir transcripciones enteras.
+- **Idioma.** La referencia responde siempre en inglés y con tarifas de 62,50 y 50 EUR/hora; aquí se mantienen las tarifas del mercado español de la sesión 02 y el modelo responde en el idioma de la descripción.
+- **Lo que se retira.** Como la referencia, la rama deja atrás lo que dependía del prompt escrito en código y del chat: los modos de `preprocessing`, `example_format`, `num_examples` y `use_examples`, el historial de conversación, y `total_hours` y `validation`, que leían un único formato de salida. La validación de la salida vuelve en la clase (V1, V2).
+- **Lo que se conserva y la referencia no tiene.** Problem Details, coste y presupuesto diario, `GET /api/v1/usage`, `GET /api/v1/context` y el evento `done` del stream con las métricas.
