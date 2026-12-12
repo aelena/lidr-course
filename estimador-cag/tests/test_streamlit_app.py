@@ -289,7 +289,7 @@ def test_the_sidebar_shows_the_metrics_of_the_last_call(app, model):
     metrics = _metrics(app)
     assert (metrics["Tokens de entrada"], metrics["Tokens de salida"]) == ("800", "90")
     assert metrics["Coste"] == "0,00017 USD"
-    assert {"Tiempo de respuesta", "Primer token"} <= set(metrics)
+    assert {"Tiempo total", "Primer token"} <= set(metrics)
     assert "**Versión del prompt:** `v1`" in _sidebar_text(app)
     assert "text" not in app.session_state["last_call"]
 

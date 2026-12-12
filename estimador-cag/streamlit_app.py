@@ -64,11 +64,12 @@ def show_metrics(panel: DeltaGenerator, context: dict[str, Any], call: dict[str,
         left, right = st.columns(2)
         left.metric("Tokens de entrada", thousands(call["input_tokens"]))
         right.metric("Tokens de salida", thousands(call["output_tokens"]))
-        left.metric("Tiempo de respuesta", seconds(call["latency_ms"]))
+        left.metric("Tiempo total", seconds(call["latency_ms"]))
         right.metric("Primer token", seconds(call["first_token_ms"]))
         # A call to one estimation costs fractions of a cent, hence the five decimals.
+        # Outside the columns: half the sidebar is too narrow for the figure.
         cost = call.get("cost_usd")
-        left.metric("Coste", "sin precio" if cost is None else usd(cost, 5))
+        st.metric("Coste", "sin precio" if cost is None else usd(cost, 5))
         if call["finish_reason"] not in ("stop", "end_turn"):
             st.warning(f"Respuesta incompleta: el modelo paró por `{call['finish_reason']}`.")
 

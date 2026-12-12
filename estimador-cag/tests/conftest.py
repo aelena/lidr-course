@@ -43,8 +43,8 @@ ANSWER = """\
 | Testing y QA | 30 | 1.200 |
 | **Total** | **250** | **12.900** |
 
-**Equipo recomendado:** 2 desarrolladores móviles + 1 desarrollador backend
-**Duración estimada:** 8-10 semanas"""
+- **Equipo recomendado:** 2 desarrolladores móviles + 1 desarrollador backend
+- **Duración estimada:** 8-10 semanas"""
 
 
 @pytest.fixture

@@ -17,8 +17,8 @@ Estimations of past projects of the agency, in the layout you must use. Take fro
 {% endfor %}
 | **Total** | **{{ example.total_hours }}** | **{{ example.total_cost | thousands }}** |
 
-**Equipo recomendado:** {{ example.team }}
-**Duración estimada:** {{ example.duration }}
+- **Equipo recomendado:** {{ example.team }}
+- **Duración estimada:** {{ example.duration }}
 {% elif output_format == "line_items" %}
 ## Estimación: {{ example.title }}
 
@@ -26,10 +26,10 @@ Estimations of past projects of the agency, in the layout you must use. Take fro
 {{ loop.index }}. {{ task.name }}: {{ task.hours }} horas · {{ task.cost | thousands }} EUR
 {% endfor %}
 
-**Total estimado:** {{ example.total_hours }} horas
-**Coste total:** {{ example.total_cost | thousands }} EUR (sin IVA)
-**Equipo recomendado:** {{ example.team }}
-**Duración estimada:** {{ example.duration }}
+- **Total estimado:** {{ example.total_hours }} horas
+- **Coste total:** {{ example.total_cost | thousands }} EUR (sin IVA)
+- **Equipo recomendado:** {{ example.team }}
+- **Duración estimada:** {{ example.duration }}
 {% else %}
 El proyecto «{{ example.title }}» se estima en {{ example.total_hours }} horas de trabajo, con un coste de {{ example.total_cost | thousands }} EUR sin IVA.
 

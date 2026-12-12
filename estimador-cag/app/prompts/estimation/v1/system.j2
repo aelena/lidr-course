@@ -32,9 +32,9 @@ This is a data pipeline. Account for the sources and their quality, the transfor
 
 <output_format>
 {% if output_format == "phases_table" %}
-Use the "phases_table" layout: a Markdown table with one row per phase and the columns phase, hours and cost in EUR, closed by a row with the totals. Put the team and the duration under the table. Do not use numbered lists.
+Use the "phases_table" layout: a Markdown table with one row per phase and the columns phase, hours and cost in EUR, closed by a row with the totals. Put the team and the duration under the table, as two bullet points. Do not use numbered lists.
 {% elif output_format == "line_items" %}
-Use the "line_items" layout: a numbered list with one line per item of work, each with its name, its hours and its cost in EUR, followed by the totals, the team and the duration. Do not use tables.
+Use the "line_items" layout: a numbered list with one line per item of work, each with its name, its hours and its cost in EUR, followed by the totals, the team and the duration as bullet points. Do not use tables.
 {% elif output_format == "narrative" %}
 Use the "narrative" layout: flowing prose in short paragraphs, with the hours and the cost of each phase mentioned inline. Do not use tables or lists of any kind.
 {% endif %}
