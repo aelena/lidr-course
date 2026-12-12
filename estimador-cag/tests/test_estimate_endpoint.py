@@ -163,6 +163,29 @@ def test_a_truncated_estimation_is_returned_with_its_finish_reason(client, monke
     assert response.json()["finish_reason"] == "length"
 
 
+def test_reference_projects_reach_the_model_in_the_user_message(client, model):
+    references = [{"name": "Portal de socios", "hours": 180, "cost_eur": 9900}]
+
+    response = client.post(URL, json={**BODY, "reference_projects": references})
+
+    assert response.status_code == 200
+    assert "- Portal de socios: 180 hours, 9.900 EUR" in model[0]["messages"][0]["content"]
+    assert "Portal de socios" not in model[0]["system"]
+
+
+def test_an_invalid_reference_project_is_pointed_at(client, model):
+    references = [{"name": "Portal de socios", "hours": 180, "cost_eur": 9900}, {"name": "Otro"}]
+
+    response = client.post(URL, json={**BODY, "reference_projects": references})
+
+    assert response.status_code == 422
+    assert [error["pointer"] for error in response.json()["errors"]] == [
+        "/reference_projects/1/hours",
+        "/reference_projects/1/cost_eur",
+    ]
+    assert model == []
+
+
 # --- the version of the prompt -----------------------------------------------------
 
 

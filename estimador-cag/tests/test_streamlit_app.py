@@ -119,7 +119,7 @@ def test_the_form_builds_a_request_the_api_accepts():
     request = api_client.estimation_request(f"  {BODY['description']}\n", *list(BODY.values())[1:])
 
     assert request == BODY
-    assert EstimationRequest(**request).model_dump(mode="json") == BODY
+    assert EstimationRequest(**request).model_dump(mode="json", exclude_none=True) == BODY
     assert api_client.choices_of(request) == {k: v for k, v in BODY.items() if k != "description"}
 
 

@@ -244,7 +244,7 @@ curl -X POST http://127.0.0.1:8000/api/v1/estimate \
   -d '{"description": "Una app para que los socios de un club de padel reserven pista y paguen.", "project_type": "mobile_app", "detail_level": "medium", "output_format": "phases_table"}'
 ```
 
-Los cuatro campos son obligatorios:
+Los cuatro primeros campos son obligatorios:
 
 | Campo | Valores |
 |---|---|
@@ -252,6 +252,7 @@ Los cuatro campos son obligatorios:
 | `project_type` | `mobile_app`, `web_saas`, `internal_tool`, `data_pipeline` |
 | `detail_level` | `summary`, `medium`, `detailed` |
 | `output_format` | `phases_table` (tabla de fases), `line_items` (lista numerada de partidas), `narrative` (prosa, sin tablas ni listas) |
+| `reference_projects` | Opcional. Hasta cinco proyectos terminados que se consideran parecidos, cada uno con `name`, `hours`, `cost_eur` y, si se quiere, `notes` |
 
 Respuesta:
 
@@ -273,6 +274,23 @@ Respuesta:
 `text` es la estimación tal como la escribe el modelo, en texto libre con el formato pedido. `prompt_version` dice qué versión de las plantillas la produjo (ver [Prompts en plantillas versionadas](#prompts-en-plantillas-versionadas)). `cost_usd` no sale del modelo: se calcula con los tokens de la respuesta y una tabla de precios (ver [Coste y presupuesto diario](#coste-y-presupuesto-diario)). `cache_hit` es `true` cuando la estimación salió de la [cache de respuestas](#cache-de-respuestas): entonces no hay tokens ni coste.
 
 La estimación es texto, no datos: la API no comprueba que las sumas del modelo cuadren, y `gpt-4o-mini` se equivoca al sumar con cierta frecuencia. Estructurar y validar la salida queda para la siguiente parte de la sesión.
+
+Con proyectos de referencia:
+
+```json
+{
+  "description": "Una app para que los socios de un club de pádel reserven pista y paguen.",
+  "project_type": "mobile_app",
+  "detail_level": "medium",
+  "output_format": "phases_table",
+  "reference_projects": [
+    { "name": "App de reservas del gimnasio", "hours": 320, "cost_eur": 17400, "notes": "Sin pagos." },
+    { "name": "Portal de socios", "hours": 180, "cost_eur": 9900 }
+  ]
+}
+```
+
+La plantilla `user.j2` los recorre con un `{% for %}` y los escribe en un bloque `<reference_projects>`, después de la descripción; sin ellos, el bloque no aparece. Van en el mensaje `user` y no en el `system` porque son de esa petición: el mensaje de sistema sigue siendo el mismo para todas las peticiones con las mismas opciones. El formulario todavía no los pide; se envían por la API.
 
 Qué cambia cada opción en el prompt:
 
@@ -477,7 +495,7 @@ flowchart LR
 ```
 
 - **Los campos de la petición son las variables de la plantilla.** `system.j2` tiene un bloque condicional por `project_type`, otro por `output_format` y otro por `detail_level`; el usuario elige entre opciones cerradas y el prompt lo escribe el servicio.
-- **La descripción solo viaja en el mensaje `user`.** El mensaje `system` no la contiene, así que es idéntico para todas las peticiones con las mismas tres elecciones, y el proveedor puede cachear ese prefijo.
+- **La descripción solo viaja en el mensaje `user`**, igual que los proyectos de referencia. El mensaje `system` no los contiene, así que es idéntico para todas las peticiones con las mismas tres elecciones, y el proveedor puede cachear ese prefijo.
 - **Los ejemplos se escriben en el formato pedido.** `examples.j2` recorre `examples.json` y pinta cada estimación como tabla de fases, lista numerada o prosa, según `output_format`. Si los ejemplos fueran siempre una lista y las instrucciones pidieran una tabla, el modelo mezclaría los dos formatos. Costes y totales se calculan a partir de las horas y la tarifa de cada tarea.
 - **`StrictUndefined`.** Una variable mal escrita en una plantilla hace fallar el render; no deja un hueco en el prompt.
 - **Una versión es una carpeta y no se edita una vez en uso.** Cambiar el prompt es crear `v2/` al lado de `v1/`. Cada versión se carga desde su propia carpeta, así que sus plantillas se incluyen por nombre (`{% include "examples.j2" %}`) y copiar la carpeta no obliga a tocar rutas. Una versión que no existe es un error que nombra las que sí.

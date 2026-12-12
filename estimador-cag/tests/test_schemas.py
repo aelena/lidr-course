@@ -16,7 +16,7 @@ VALID = {
 def test_a_request_is_a_description_and_three_choices():
     request = EstimationRequest(**VALID)
 
-    assert request.model_dump(mode="json") == VALID
+    assert request.model_dump(mode="json") == {**VALID, "reference_projects": None}
     assert (request.project_type, request.detail_level, request.output_format) == (
         ProjectType.INTERNAL_TOOL,
         DetailLevel.SUMMARY,
@@ -59,3 +59,38 @@ def test_the_whitespace_around_a_description_is_dropped():
     padded = f"\n  {VALID['description']}  \n"
 
     assert EstimationRequest(**{**VALID, "description": padded}).description == VALID["description"]
+
+
+# --- reference projects --------------------------------------------------------------
+
+REFERENCE = {"name": "Portal de socios", "hours": 180, "cost_eur": 9900}
+
+
+def test_reference_projects_are_optional_and_typed():
+    request = EstimationRequest(**VALID, reference_projects=[REFERENCE, {**REFERENCE, "notes": " Sin pagos. "}])
+
+    first, second = request.reference_projects
+    assert (first.name, first.hours, first.cost_eur, first.notes) == ("Portal de socios", 180, 9900, None)
+    assert second.notes == "Sin pagos."
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        {"name": "ab"},
+        {"hours": 0},
+        {"cost_eur": -1},
+        {"hours": "muchas"},
+        {"notes": "x" * 301},
+    ],
+    ids=lambda invalid: next(iter(invalid)),
+)
+def test_a_reference_project_outside_its_limits_is_rejected(invalid):
+    with pytest.raises(ValidationError):
+        EstimationRequest(**VALID, reference_projects=[{**REFERENCE, **invalid}])
+
+
+def test_no_more_than_five_reference_projects():
+    assert EstimationRequest(**VALID, reference_projects=[REFERENCE] * 5)
+    with pytest.raises(ValidationError):
+        EstimationRequest(**VALID, reference_projects=[REFERENCE] * 6)

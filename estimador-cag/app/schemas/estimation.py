@@ -36,11 +36,29 @@ Description = Annotated[
 ]
 
 
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=120)]
+Notes = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+
+
+class ReferenceProject(BaseModel):
+    """A finished project the client or the agency sees as similar to the one to estimate."""
+
+    name: Name
+    hours: int = Field(gt=0, description="Hours it took.")
+    cost_eur: int = Field(gt=0, description="What it cost, in EUR and excluding VAT.")
+    notes: Notes | None = Field(default=None, description="What makes it comparable, or not.")
+
+
 class EstimationRequest(BaseModel):
     description: Description = Field(description="The project to estimate, in the user's words.")
     project_type: ProjectType = Field(description="The kind of project.")
     detail_level: DetailLevel = Field(description="How deep the estimation goes.")
     output_format: OutputFormat = Field(description="The layout of the estimation.")
+    reference_projects: list[ReferenceProject] | None = Field(
+        default=None,
+        max_length=5,
+        description="Similar projects to calibrate against, on top of the prompt's own examples.",
+    )
 
 
 class CallMetrics(BaseModel):

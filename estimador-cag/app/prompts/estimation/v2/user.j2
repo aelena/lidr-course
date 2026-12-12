@@ -2,5 +2,15 @@
 {{ description }}
 </project_description>
 
+{% if reference_projects %}
+<reference_projects>
+Finished projects that the client or the agency sees as similar to this one. Weigh them above the examples when you size the work.
+{% for project in reference_projects %}
+- {{ project.name }}: {{ project.hours }} hours, {{ project.cost_eur | thousands }} EUR{% if project.notes %}. {{ project.notes }}{% endif %}
+
+{% endfor %}
+</reference_projects>
+
+{% endif %}
 Project type: {{ project_type | replace("_", " ") }}.
 Estimate this project.

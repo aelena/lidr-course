@@ -59,6 +59,38 @@ def test_v2_is_the_conservative_variation_with_other_examples(make_request):
     assert not titles["v1"] & titles["v2"]
 
 
+REFERENCES = [
+    {"name": "App de reservas del gimnasio", "hours": 320, "cost_eur": 17400, "notes": "Sin pagos."},
+    {"name": "Portal de socios", "hours": 180, "cost_eur": 9900},
+]
+
+
+def test_reference_projects_are_listed_in_the_user_message(make_request, version):
+    _, user = render_estimation_prompt(make_request(reference_projects=REFERENCES), version)
+    listed = user.split("<reference_projects>")[1].split("</reference_projects>")[0]
+
+    assert [line for line in listed.splitlines() if line.startswith("- ")] == [
+        "- App de reservas del gimnasio: 320 hours, 17.400 EUR. Sin pagos.",
+        "- Portal de socios: 180 hours, 9.900 EUR",
+    ]
+    assert user.index("</project_description>") < user.index("<reference_projects>")
+    assert "\n\n\n" not in user
+
+
+@pytest.mark.parametrize("none", [None, []])
+def test_without_reference_projects_the_block_is_not_rendered(make_request, version, none):
+    _, user = render_estimation_prompt(make_request(reference_projects=none), version)
+
+    assert "reference_projects" not in user
+    assert user == render_estimation_prompt(make_request(), version)[1]
+
+
+def test_reference_projects_leave_the_system_message_untouched(make_request, version):
+    with_references, _ = render_estimation_prompt(make_request(reference_projects=REFERENCES), version)
+
+    assert with_references == render_estimation_prompt(make_request(), version)[0]
+
+
 def test_both_versions_wrap_the_description_the_same_way(make_request):
     users = {render_estimation_prompt(make_request(), version)[1] for version in VERSIONS}
 
