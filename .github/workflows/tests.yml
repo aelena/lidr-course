@@ -23,3 +23,25 @@ jobs:
         run: uv sync --locked
       - name: Run unit tests
         run: uv run pytest
+
+  e2e:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: estimador-cag
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v10.4.0
+      - name: Install dependencies
+        run: uv sync --locked
+      - name: Install Chromium
+        run: uv run playwright install --with-deps chromium
+      - name: Run browser tests
+        run: uv run pytest e2e --video on --output e2e-results/video
+      - name: Keep captures and videos
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-results
+          path: estimador-cag/e2e-results/
+          retention-days: 14

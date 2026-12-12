@@ -11,3 +11,6 @@ dist/
 # Local configuration and secrets
 .env
 .streamlit/secrets.toml
+
+# Browser test output: captures and videos
+e2e-results/

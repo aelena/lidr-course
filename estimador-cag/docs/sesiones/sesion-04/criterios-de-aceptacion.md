@@ -9,7 +9,7 @@ Estados: ✅ cumplido · ⏳ pendiente · 🎓 aplazado a la clase en vivo.
 | ID | Criterio | Estado | Evidencia |
 |---|---|---|---|
 | E1 | Contrato tipado con Pydantic v2: `ProjectType`, `DetailLevel`, `OutputFormat`, `EstimationRequest` (`description` de 20 a 2000 caracteres y los tres enums) y `EstimationResponse` (`text`, `prompt_version`) | ✅ | `app/schemas/estimation.py`; `tests/test_schemas.py`, `test_rejects_a_request_outside_the_contract`, `test_the_openapi_document_lists_the_choices_of_each_field`. La respuesta lleva además las métricas de la llamada (A2) |
-| E2 | El cliente Streamlit es un formulario (`st.form`) que produce un `EstimationRequest` y lo envía a la API; ya no es un chat | ✅ | `streamlit_app.py`; `test_it_starts_with_an_empty_form_and_no_chat`, `test_a_submitted_form_gets_an_estimation`, `test_the_form_offers_exactly_the_choices_of_the_contract`, `test_the_form_builds_a_request_the_api_accepts`. Sin comprobar todavía en el navegador |
+| E2 | El cliente Streamlit es un formulario (`st.form`) que produce un `EstimationRequest` y lo envía a la API; ya no es un chat | ✅ | `streamlit_app.py`; `test_it_starts_with_an_empty_form_and_no_chat`, `test_a_submitted_form_gets_an_estimation`, `test_the_form_offers_exactly_the_choices_of_the_contract`, `test_the_form_builds_a_request_the_api_accepts`. En un Chromium real, con Playwright: `e2e/test_formulario.py` (6 tests); capturas y vídeo en `docs/capturas/` |
 | E3 | Estructura `app/prompts/loader.py` y `app/prompts/estimation/v1/{system,user,examples}.j2` | ✅ | `app/prompts/loader.py` y `app/prompts/estimation/v1/`, con `examples.json` además de las tres plantillas |
 | E4 | `system.j2`: rol, instrucciones generales, bloque condicional por `output_format`, bloque condicional por `detail_level`, e incluye `examples.j2` con `{% include %}` | ✅ | `test_the_system_message_asks_for_the_requested_layout_only`, `test_only_a_detailed_estimation_lists_the_assumptions_per_phase`, `test_the_system_message_includes_the_examples`; además, un bloque por `project_type` |
 | E5 | `user.j2` envuelve la descripción del proyecto en `<project_description>` | ✅ | `test_the_description_travels_verbatim_inside_its_block` |
@@ -35,6 +35,8 @@ Estados: ✅ cumplido · ⏳ pendiente · 🎓 aplazado a la clase en vivo.
 | A1 | Los ejemplos few-shot se escriben en el formato de salida que pide la petición, para que el modelo no mezcle el formato de los ejemplos con el de las instrucciones (pasaba en la sesión 03) | ✅ | `test_the_examples_come_in_the_requested_layout`, `test_the_examples_are_priced_at_the_rates_the_prompt_gives` |
 | A2 | Lo que la API ya daba en la sesión 03 sigue en la respuesta: modelo, proveedor, `finish_reason`, tokens, latencia, `cost_usd` y `cache_hit`; presupuesto diario y `GET /api/v1/usage` | ✅ | `test_the_response_reports_what_the_call_cost`, `tests/test_budget.py`, `tests/test_budget_api.py` |
 | A3 | El formulario sigue mostrando la respuesta en streaming (`POST /api/v1/estimate/stream`) y el panel lateral, el prompt que se envía | ✅ | `test_streams_the_estimation_as_token_events_and_ends_with_done`, `test_after_a_request_the_sidebar_shows_the_system_prompt_that_was_sent`, `test_the_sidebar_shows_the_metrics_of_the_last_call` |
+
+| A4 | Tests en un navegador real (Playwright, por CDP), con capturas y vídeo de la interfaz, que es el entregable opcional del enunciado | ✅ | `uv run pytest e2e`; job `e2e` en GitHub Actions |
 
 ## Aplazados a la clase en vivo
 

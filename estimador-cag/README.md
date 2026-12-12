@@ -205,6 +205,8 @@ docker compose up -d
 
 ### Formulario
 
+![El formulario con una estimación en tabla de fases y, a la izquierda, las métricas de la llamada](docs/capturas/02-estimacion.png)
+
 El formulario tiene los cuatro campos del contrato de la API y uno más para elegir la versión del prompt:
 
 | Campo | Control | Opciones |
@@ -229,7 +231,7 @@ La barra lateral (se pliega con la flecha de su esquina) muestra, sin permitir e
 
 | Sección | Contenido |
 |---|---|
-| Última llamada | Modelo y proveedor, versión del prompt, un aviso si la respuesta salió de la cache, tokens de entrada, tokens de salida, tiempo de respuesta total, tiempo hasta el primer token y coste en USD. Llegan en el evento `done` del stream y se actualizan al terminar cada respuesta |
+| Última llamada | Modelo y proveedor, versión del prompt, un aviso si la respuesta salió de la cache, tokens de entrada, tokens de salida, tiempo total, tiempo hasta el primer token y coste en USD. Llegan en el evento `done` del stream y se actualizan al terminar cada respuesta |
 | Gasto de hoy | Lo que la API lleva gastado en el día UTC y, si hay presupuesto diario, el presupuesto y una barra con la parte consumida. Lo informa `GET /api/v1/usage` y se actualiza al terminar cada respuesta |
 | System prompt | El mensaje de sistema que la API renderiza para las opciones de la última estimación (o para las opciones por defecto, antes de la primera). Lo informa `GET /api/v1/context` |
 | Ejemplos incluidos | Las estimaciones anteriores que viajan dentro del system prompt, cada una con su descripción, sus horas y su coste |
@@ -622,7 +624,9 @@ estimador-cag/
 │   │   └── budget.py        # Gasto del día, presupuesto diario y aviso por respuesta cara
 ├── badges/tests.json        # Datos del badge de tests del README; los escribe la suite
 ├── docs/sesiones/            # Enunciado y criterios de aceptación de cada sesión
-├── tests/
+├── docs/capturas/            # Capturas y vídeo del formulario, sacados de los tests en el navegador
+├── tests/                   # Tests unitarios y de integración: no abren navegador ni llaman al modelo
+├── e2e/                     # Tests en un navegador real, con Playwright
 ├── .env.example
 ├── docker-compose.yml       # Redis para desarrollo local
 ├── ui/
@@ -659,7 +663,39 @@ Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un 
 | `test_llm_wrapper.py`, `test_cache.py` | Reintentos, modelo de respaldo y cache de respuestas |
 | `test_costs.py`, `test_budget.py`, `test_budget_api.py` | Coste por llamada, gasto del día y presupuesto |
 | `test_problems.py`, `test_health.py` | Formato de los errores y estado del servicio |
-| `test_streamlit_app.py` | El formulario, con `AppTest` de Streamlit y sin abrir un navegador: habla por HTTP con la aplicación FastAPI en el mismo proceso, así que recorre formulario, cliente, endpoint, servicio y plantillas |
+| `test_streamlit_app.py` | El formulario, con `AppTest` de Streamlit y sin abrir un navegador (para eso están los [tests en el navegador](#tests-en-el-navegador)): habla por HTTP con la aplicación FastAPI en el mismo proceso, así que recorre formulario, cliente, endpoint, servicio y plantillas |
+
+### Tests en el navegador
+
+`e2e/` tiene tests que abren el formulario en un Chromium real con [Playwright](https://playwright.dev/python/), que lo maneja por el Chrome DevTools Protocol. No forman parte de `uv run pytest`: se piden aparte.
+
+```bash
+uv run playwright install chromium   # una vez: descarga el navegador
+uv run pytest e2e                    # los tests, sin ventana
+uv run pytest e2e --headed           # viendo el navegador
+uv run pytest e2e --video on --output e2e-results/video   # graba un vídeo por test
+```
+
+```mermaid
+flowchart LR
+    P["<b>pytest + Playwright</b><br/><i>e2e/</i>"] -- "CDP" --> C["Chromium"]
+    C -- "HTTP · WebSocket" --> S["<b>Formulario</b><br/>Streamlit, en su propio proceso"]
+    S -- "HTTP · SSE" --> A["<b>API</b><br/>uvicorn, en un hilo del proceso de pytest"]
+    A --> M["<b>Modelo simulado</b><br/><i>escribe la respuesta a trozos<br/>y guarda los prompts que recibe</i>"]
+    P -. "sustituye llm_wrapper.stream" .-> M
+```
+
+La API corre en un hilo del propio proceso de tests, y por eso el modelo se puede sustituir por un doble, igual que en los tests unitarios: no hace falta API key ni se gastan tokens. El formulario corre como en producción, en su propio proceso, y solo conoce la API por su dirección. Cada test parte de la página recién cargada y sin gasto acumulado.
+
+Comprueban lo que solo se ve en un navegador: que la página es un formulario con sus cuatro campos, que la respuesta en streaming acaba pintada como una tabla HTML, que el panel lateral muestra las cifras enteras, que las opciones elegidas con el ratón llegan al modelo como el prompt esperado y que un error de la API se lee en la página. Ya han servido: la primera ejecución enseñó que el coste y una etiqueta salían cortados en el panel lateral y que dos líneas de la estimación se pintaban pegadas, cosas que `AppTest` no ve porque no dibuja nada.
+
+Cada ejecución deja capturas en `e2e-results/capturas/` (ignorado por git). Las de `docs/capturas/` son copias de una ejecución, hechas a mano, junto con un [vídeo de una estimación escribiéndose](docs/capturas/demo.webm). El texto de la estimación que se ve en ellas es el del modelo simulado.
+
+| El formulario | Una descripción demasiado corta |
+|---|---|
+| ![El formulario vacío](docs/capturas/01-formulario.png) | ![El problema que devuelve la API, en la página](docs/capturas/03-descripcion-corta.png) |
+
+En GitHub Actions hay un job aparte, `e2e`, que los ejecuta y guarda capturas y vídeos como artefacto de la ejecución.
 
 El badge "unit tests" de la cabecera dice cuántos tests pasan y cuántos se omiten (los que llaman al modelo real). Sus datos están en `badges/tests.json`, que `tests/conftest.py` reescribe al terminar una ejecución de la suite entera sin fallos; una ejecución parcial o con fallos no lo toca. El archivo se sube con el commit que cambia el número de tests, y [shields.io](https://shields.io/badges/endpoint-badge) lo lee de la rama `estimador-sesion04`: al cambiar de rama de trabajo hay que cambiar la rama en la URL del badge.
 
