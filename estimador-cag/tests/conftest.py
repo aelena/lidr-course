@@ -13,6 +13,9 @@ if not RUN_LLM_EVAL:
     os.environ["LLM_FALLBACK_MODEL"] = ""
     os.environ["REDIS_URL"] = ""
 
+import json
+from pathlib import Path
+
 import fakeredis
 import pytest
 from fastapi.testclient import TestClient
@@ -79,3 +82,31 @@ def spending(monkeypatch):
     budget.get_spend_store.cache_clear()
     yield settings
     budget.get_spend_store.cache_clear()
+
+
+# --- the tests badge of the README ---------------------------------------------------
+
+BADGE = Path(__file__).parent.parent / "badges" / "tests.json"
+
+
+def badge(passed: int, skipped: int) -> dict:
+    """What shields.io draws: https://shields.io/badges/endpoint-badge."""
+    message = f"{passed} passed" + (f" · {skipped} skipped" if skipped else "")
+    return {"schemaVersion": 1, "label": "unit tests", "message": message, "color": "brightgreen"}
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
+    """Refresh the badge after a green run of the whole suite, and only then:
+    a run of a few tests, or one with failures, says nothing about the suite."""
+    whole_suite = (
+        config.args == config.getini("testpaths")
+        and not config.option.keyword
+        and not config.option.markexpr
+    )
+    if exitstatus != 0 or not whole_suite or RUN_LLM_EVAL:
+        return
+    passed, skipped = (len(terminalreporter.stats.get(key, [])) for key in ("passed", "skipped"))
+    text = json.dumps(badge(passed, skipped), ensure_ascii=False, indent=2) + "\n"
+    if not BADGE.is_file() or BADGE.read_text(encoding="utf-8") != text:
+        BADGE.parent.mkdir(exist_ok=True)
+        BADGE.write_text(text, encoding="utf-8", newline="\n")

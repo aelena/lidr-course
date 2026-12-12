@@ -1,7 +1,7 @@
 # Estimador CAG
 
 <!-- badges-start -->
-[![Tests](https://img.shields.io/github/actions/workflow/status/aelena/lidr-course/tests.yml?style=flat&logo=github&label=tests)](https://github.com/aelena/lidr-course/actions/workflows/tests.yml) [![Version](https://img.shields.io/badge/version-0.1.0-blue?style=flat)](https://github.com/aelena/lidr-course/blob/estimador-cag/estimador-cag/pyproject.toml) [![Python](https://img.shields.io/badge/python-3.14+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/fastapi-0.165+-009688?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![Tested with pytest](https://img.shields.io/badge/tested%20with-pytest-0A9EDC?style=flat&logo=pytest&logoColor=white)](https://docs.pytest.org/)
+[![Tests](https://img.shields.io/github/actions/workflow/status/aelena/lidr-course/tests.yml?style=flat&logo=github&label=tests)](https://github.com/aelena/lidr-course/actions/workflows/tests.yml) [![Unit tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Faelena%2Flidr-course%2Festimador-sesion04%2Festimador-cag%2Fbadges%2Ftests.json&style=flat&logo=pytest&logoColor=white)](tests/) [![Version](https://img.shields.io/badge/version-0.1.0-blue?style=flat)](https://github.com/aelena/lidr-course/blob/estimador-cag/estimador-cag/pyproject.toml) [![Python](https://img.shields.io/badge/python-3.14+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/fastapi-0.165+-009688?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![Tested with pytest](https://img.shields.io/badge/tested%20with-pytest-0A9EDC?style=flat&logo=pytest&logoColor=white)](https://docs.pytest.org/)
 <!-- badges-end -->
 
 Servicio que genera estimaciones de proyectos de software a partir de la descripción de un proyecto y tres opciones cerradas: tipo de proyecto, nivel de detalle y formato de salida. Es una API HTTP con un formulario en el navegador que la consume.
@@ -620,6 +620,7 @@ estimador-cag/
 │   │   ├── redis_client.py  # Conexión a Redis que comparten la cache y el gasto del día
 │   │   ├── costs.py         # Tabla de precios y coste de una llamada
 │   │   └── budget.py        # Gasto del día, presupuesto diario y aviso por respuesta cara
+├── badges/tests.json        # Datos del badge de tests del README; los escribe la suite
 ├── docs/sesiones/            # Enunciado y criterios de aceptación de cada sesión
 ├── tests/
 ├── .env.example
@@ -659,6 +660,8 @@ Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un 
 | `test_costs.py`, `test_budget.py`, `test_budget_api.py` | Coste por llamada, gasto del día y presupuesto |
 | `test_problems.py`, `test_health.py` | Formato de los errores y estado del servicio |
 | `test_streamlit_app.py` | El formulario, con `AppTest` de Streamlit y sin abrir un navegador: habla por HTTP con la aplicación FastAPI en el mismo proceso, así que recorre formulario, cliente, endpoint, servicio y plantillas |
+
+El badge "unit tests" de la cabecera dice cuántos tests pasan y cuántos se omiten (los que llaman al modelo real). Sus datos están en `badges/tests.json`, que `tests/conftest.py` reescribe al terminar una ejecución de la suite entera sin fallos; una ejecución parcial o con fallos no lo toca. El archivo se sube con el commit que cambia el número de tests, y [shields.io](https://shields.io/badges/endpoint-badge) lo lee de la rama `estimador-sesion04`: al cambiar de rama de trabajo hay que cambiar la rama en la URL del badge.
 
 Un test de plantilla dice qué prompt se envía, no si ese prompt produce buenas estimaciones. Para eso hay un test que sí llama al proveedor configurado en `.env` y comprueba que la respuesta respeta el formato pedido. Solo se ejecuta si se pide:
 
