@@ -26,7 +26,7 @@ from app.config import get_settings
 from app.main import app
 from app.schemas.estimation import EstimationRequest
 from app.schemas.result import Estimation
-from app.services import budget, cache, llm_service
+from app.services import budget, cache, llm_service, semantic_cache
 from app.services.llm_wrapper import Completion
 
 # A request as a client sends it.
@@ -76,15 +76,17 @@ ANSWER = """\
 | Testing y QA | 30 | 1.200 |
 | **Total** | **250** | **12.900** |
 
-- **Diseño UI/UX:** Pantallas de reserva y pago.
-- **App móvil (iOS y Android):** La app de los socios.
-- **Backend de reservas y pagos:** Pistas, horarios y cobros.
-- **Testing y QA:** Pruebas de reserva y de cobro.
-
 - **Equipo recomendado:** 2 desarrolladores móviles + 1 desarrollador backend
 - **Duración estimada:** 8-10 semanas
 - **Confianza:** 75 %
-- **A tener en cuenta:** No incluye la gestión de torneos."""
+- **A tener en cuenta:** No incluye la gestión de torneos.
+
+### Qué cubre cada fase
+
+- **Diseño UI/UX:** Pantallas de reserva y pago.
+- **App móvil (iOS y Android):** La app de los socios.
+- **Backend de reservas y pagos:** Pistas, horarios y cobros.
+- **Testing y QA:** Pruebas de reserva y de cobro."""
 
 
 @pytest.fixture
@@ -136,6 +138,7 @@ def redis(monkeypatch):
     fake = fakeredis.FakeRedis(decode_responses=True)
     monkeypatch.setattr(cache, "get_redis", lambda: fake)
     monkeypatch.setattr(budget, "get_redis", lambda: fake)
+    monkeypatch.setattr(semantic_cache, "get_redis", lambda: fake)
     return fake
 
 
@@ -152,6 +155,7 @@ def spending(monkeypatch):
     monkeypatch.setattr(settings, "llm_fallback_model", None)
     monkeypatch.setattr(settings, "redis_url", None)
     monkeypatch.setattr(settings, "moderation_model", None)
+    monkeypatch.setattr(settings, "semantic_cache", "off")
     budget.get_spend_store.cache_clear()
     yield settings
     budget.get_spend_store.cache_clear()

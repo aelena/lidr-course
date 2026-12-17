@@ -89,9 +89,19 @@ class CallMetrics(BaseModel):
     cache_hit: bool = Field(
         default=False,
         description=(
-            "The estimation was served from the cache: no model was called, so the "
-            "request has no tokens and no cost."
+            "The estimation was served from the cache: the model did not write one, so "
+            "the request has no tokens."
         ),
+    )
+    cache: Literal["exact", "semantic"] | None = Field(
+        default=None,
+        description=(
+            "How it was found: the same request, which costs nothing, or another wording of "
+            "the same project, which costs what it took to recognise it."
+        ),
+    )
+    similarity: float | None = Field(
+        default=None, description="Of both descriptions, from 0 to 1; only for a semantic hit."
     )
     masked: dict[str, int] = Field(
         default_factory=dict,

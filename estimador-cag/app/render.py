@@ -16,6 +16,7 @@ LABELS = {
         "vat": "sin IVA", "team": "Equipo recomendado", "duration": "Duración estimada",
         "weeks": "semanas", "confidence": "Confianza", "caveat": "A tener en cuenta",
         "assumptions": "Supuestos", "risks": "Riesgos", "mitigation": "Mitigación",
+        "covers": "Qué cubre cada fase",
         "none": "No se puede estimar el proyecto con esta descripción.",
     },
     "en": {
@@ -24,6 +25,7 @@ LABELS = {
         "vat": "excluding VAT", "team": "Recommended team", "duration": "Estimated duration",
         "weeks": "weeks", "confidence": "Confidence", "caveat": "Bear in mind",
         "assumptions": "Assumptions", "risks": "Risks", "mitigation": "Mitigation",
+        "covers": "What each phase covers",
         "none": "The project cannot be estimated from this description.",
     },
 }  # fmt: skip
@@ -79,8 +81,9 @@ def _phases_table(e: Estimation, t: dict[str, str], explain: bool) -> list[str]:
         *(f"| {_cell(p.name)} | {p.hours} | {thousands(p.cost_eur)} |" for p in e.phases),
         f"| **{t['total']}** | **{e.total_hours}** | **{thousands(e.total_cost_eur)}** |",
     ]
-    notes = [_bullets((p.name, _explained(p, t)) for p in e.phases)] if explain else []
-    return ["\n".join(rows), *notes, _bullets(_facts(e, t)), *_risks(e, t)]
+    # Under a heading of its own: two lists in a row would read as one.
+    notes = [f"### {t['covers']}", _bullets((p.name, _explained(p, t)) for p in e.phases)]
+    return ["\n".join(rows), _bullets(_facts(e, t)), *(notes if explain else []), *_risks(e, t)]
 
 
 def _line_items(e: Estimation, t: dict[str, str], explain: bool) -> list[str]:

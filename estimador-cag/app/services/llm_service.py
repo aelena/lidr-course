@@ -26,7 +26,7 @@ from app.prompts.loader import DEFAULT_VERSION, render_estimation_prompt
 from app.render import render
 from app.schemas.estimation import EstimationRequest
 from app.schemas.result import Estimation
-from app.services import cache, llm_wrapper
+from app.services import cache, llm_wrapper, semantic_cache
 from app.services.budget import check_budget, record_spend
 from app.services.llm_wrapper import (
     Completion,
@@ -173,6 +173,8 @@ def _result(
         "latency_ms": _elapsed_ms(t0),
         "cost_usd": 0.0,
         "cache_hit": False,
+        "cache": None,
+        "similarity": None,
         "warnings": [],
         **metrics,
     }
@@ -180,14 +182,19 @@ def _result(
     return {"text": render(estimation, request), "estimation": estimation, **metrics}
 
 
-def _spent(answer: Answer) -> dict[str, Any]:
-    """The metrics of an answer, with every attempt added up."""
+def _total(costs: tuple[float | None, ...]) -> float | None:
+    """The sum of some costs; unknown as soon as one of them is."""
+    return None if None in costs else round(sum(costs), 8)
+
+
+def _spent(answer: Answer, searched: tuple[float | None, ...]) -> dict[str, Any]:
+    """The metrics of an answer, with every attempt added up, and the cost of the search before it."""
     return {
         "finish_reason": answer.completions[-1].finish_reason,
         "attempts": len(answer.completions),
         "input_tokens": sum(c.input_tokens for c in answer.completions),
         "output_tokens": sum(c.output_tokens for c in answer.completions),
-        "cost_usd": None if None in answer.costs else round(sum(answer.costs), 8),
+        "cost_usd": _total(searched + answer.costs),
         "first_token_ms": answer.first_token_ms,
         "warnings": list(answer.warnings),
     }
@@ -198,24 +205,51 @@ def _pipeline(
     masked: dict[str, int],
 ) -> Pipeline:  # fmt: skip
     asked, t0 = get_settings().llm_model, time.perf_counter()
-    key = cache.cache_key(
-        system, messages, asked, max_tokens=MAX_TOKENS, schema=Estimation.model_json_schema()
-    )
-    if hit := cache.read(key):
-        result = _result(
-            request, version, Estimation(**hit["estimation"]), hit["model"], t0,
-            cache_hit=True, first_token_ms=_elapsed_ms(t0), masked=masked,
+
+    def question(*messages: Message) -> str:
+        return cache.cache_key(
+            system, messages, asked, max_tokens=MAX_TOKENS, schema=Estimation.model_json_schema()
+        )
+
+    def reuse(stored: dict[str, Any], kind: str, **metrics: Any) -> dict[str, Any]:
+        return _result(
+            request, version, Estimation(**stored["estimation"]), stored["model"], t0,
+            cache_hit=True, cache=kind, first_token_ms=_elapsed_ms(t0), masked=masked, **metrics,
         )  # fmt: skip
+
+    # The cheapest first: an exact match is free, so not even the budget is checked.
+    key = question(user := messages[0])
+    if stored := cache.read(key):
+        result = reuse(stored, "exact")
         yield result["text"]
         return result
 
     check_budget()
     moderate(request)  # a cached question already went through it
+
+    # All that shapes the answer except the description, which is compared by its meaning.
+    bucket = question({**user, "content": user["content"].replace(request.description, "")})
+    found = semantic_cache.lookup(bucket, request.description)
+    for cost in found.costs:
+        record_spend(cost)
+    if found.hit:
+        cache.write(key, found.hit.answer)  # the next time, this wording is an exact match
+        result = reuse(
+            found.hit.answer, "semantic",
+            similarity=found.hit.similarity, cost_usd=_total(found.costs),
+        )  # fmt: skip
+        yield result["text"]
+        return result
+
     answer = yield from _ask(request, asked, system, messages, t0)
     model = answer.completions[-1].model or asked  # the fallback may have answered
     if not answer.warnings:  # one that could be better deserves another try
-        cache.write(key, {"estimation": answer.estimation.model_dump(mode="json"), "model": model})
-    result = _result(request, version, answer.estimation, model, t0, masked=masked, **_spent(answer))
+        stored = {"estimation": answer.estimation.model_dump(mode="json"), "model": model}
+        cache.write(key, stored)
+        semantic_cache.store(bucket, request.description, found.vector, stored)
+    result = _result(
+        request, version, answer.estimation, model, t0, masked=masked, **_spent(answer, found.costs)
+    )
     yield result["text"]
     return result
 

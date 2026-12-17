@@ -21,6 +21,8 @@ RESULT = {
     "latency_ms": 850,
     "cost_usd": 0.000207,
     "cache_hit": False,
+    "cache": None,
+    "similarity": None,
     "masked": {},
     "warnings": [],
 }

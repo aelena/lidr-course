@@ -12,8 +12,8 @@ never names one. On top of it, this module adds:
 - **Trace.** Each call leaves one `llm_call` log event with the model that
   answered, its tokens, cost and latency.
 
-`stream` is the only call that writes: whoever wants the answer in one piece
-drains it. `moderation` classifies a text.
+`stream` is the only call that writes; `complete` is the same call, drained.
+`embed` and `moderation` turn a text into a vector and into a list of flags.
 """
 
 import time
@@ -74,7 +74,7 @@ def provider_of(model: str) -> str:
         return prefix
     if name.startswith("claude"):
         return "anthropic"
-    if name.startswith(("gpt", "o1", "o3", "o4", "chatgpt")):
+    if name.startswith(("gpt", "o1", "o3", "o4", "chatgpt", "text-embedding")):
         return "openai"
     return get_settings().llm_provider
 
@@ -117,6 +117,7 @@ def _request(
     max_tokens: int,
     reasoning_effort: str | None,
     response_format: type[BaseModel] | None,
+    temperature: float | None,
 ) -> dict[str, Any]:
     settings = get_settings()
     return {
@@ -130,6 +131,7 @@ def _request(
         "drop_params": True,
         **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
         **({"response_format": response_format} if response_format else {}),
+        **({} if temperature is None else {"temperature": temperature}),
         "stream": True,
         "stream_options": {"include_usage": True},
     }
@@ -217,6 +219,7 @@ def stream(
     max_tokens: int,
     reasoning_effort: str | None = None,
     response_format: type[BaseModel] | None = None,
+    temperature: float | None = None,
 ) -> CompletionStream:
     """Stream one system + conversation exchange.
 
@@ -231,8 +234,9 @@ def stream(
             deltas = _deltas(
                 litellm.completion(
                     **_request(
-                        target, system, messages, max_tokens, reasoning_effort, response_format
-                    )
+                        target, system, messages, max_tokens,
+                        reasoning_effort, response_format, temperature,
+                    )  # fmt: skip
                 ),
                 target.model,
             )
@@ -251,6 +255,32 @@ def stream(
             continue
         return _trace(completion, t0, asked=model, fallback=target is not targets[0])
     raise _all_failed(targets, error) from error
+
+
+def complete(*args: Any, **kwargs: Any) -> Completion:
+    """The completion of a `stream` nobody needs to watch. Same arguments."""
+    deltas = stream(*args, **kwargs)
+    while True:
+        try:
+            next(deltas)
+        except StopIteration as done:
+            return done.value
+
+
+def embed(text: str) -> tuple[list[float], float | None] | None:
+    """The vector of a text and its cost; None when the embedding model cannot be asked."""
+    target = _target(model := get_settings().embedding_model)
+    if not target.api_key:
+        return None
+    try:
+        response = litellm.embedding(
+            model=target.model, input=[text], api_key=target.api_key,
+            timeout=get_settings().llm_timeout_seconds,
+        )  # fmt: skip
+    except Exception as failure:
+        log.warning("embedding_failed", error_type=type(failure).__name__, error=str(failure))
+        return None
+    return response.data[0]["embedding"], call_cost(bare_name(model), response.usage.prompt_tokens, 0)
 
 
 def moderation(text: str) -> list[str]:

@@ -47,6 +47,8 @@ def test_streams_the_progress_the_estimation_and_its_metrics(client, model):
         "latency_ms": summary["latency_ms"],
         "cost_usd": 0.000207,
         "cache_hit": False,
+        "cache": None,
+        "similarity": None,
         "masked": {},
         "warnings": [],
         "first_token_ms": summary["first_token_ms"],

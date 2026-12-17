@@ -1,6 +1,6 @@
 # Sesión 04 · Criterios de aceptación
 
-Rama `estimador-sesion04`. Enunciado: [enunciado.md](enunciado.md). Referencia del curso: ramas `session_4` (ejercicio resuelto) y `session_4_live` (tras la clase) de `external/ai-engineering`, revisadas el 2026-12-12.
+Rama `estimador-sesion04`. Enunciado: [enunciado.md](enunciado.md). Referencia del curso: ramas `session_4` (ejercicio resuelto) y `session_4_live` (tras la clase) de `external/ai-engineering`, revisadas el 2026-12-12 y, para la parte de la clase, el 2026-12-17.
 
 Estados: ✅ cumplido · ⏳ pendiente · 🎓 aplazado a la clase en vivo.
 
@@ -38,26 +38,35 @@ Estados: ✅ cumplido · ⏳ pendiente · 🎓 aplazado a la clase en vivo.
 
 | A4 | Tests en un navegador real (Playwright, por CDP), con capturas y vídeo de la interfaz, que es el entregable opcional del enunciado | ✅ | `uv run pytest e2e`; job `e2e` en GitHub Actions |
 
-## Aplazados a la clase en vivo
+## De la clase en vivo
 
-El enunciado los reserva para el directo; están en `session_4_live`:
+El enunciado los reservaba para el directo. Hechos el 2026-12-17, a la vista de `session_4_live`:
 
-| ID | Criterio | Estado |
-|---|---|---|
-| V1 | Salida estructurada: forzar JSON en la respuesta del modelo | 🎓 |
-| V2 | Validación con guardrails, de entrada y de salida | 🎓 |
-| V3 | Cache semántica de respuestas | 🎓 |
+| ID | Criterio | Estado | Evidencia |
+|---|---|---|---|
+| V1 | Salida estructurada: forzar JSON en la respuesta del modelo, validarlo y volver a preguntar si no cumple | ✅ | `app/schemas/result.py`, `app/render.py`, `_ask` en `app/services/llm_service.py`; `tests/test_result.py`, `tests/test_render.py`, `tests/test_structured_output.py`. Comprobado contra OpenAI |
+| V2 | Validación con guardrails, de entrada (inyección, datos personales, moderación) y de salida | ✅ | `app/guardrails/`; `tests/guardrails/`. Comprobado contra OpenAI, moderación incluida |
+| V3 | Cache semántica de respuestas, sin romper la de coincidencia exacta | ✅ | `app/services/semantic_cache.py`; `tests/test_semantic_cache.py`, `tests/test_cache.py`. Comprobado con embeddings y modelo reales y `fakeredis`; falta un Redis real |
 
 ## Diferencias conscientes con la referencia
 
-- **Ejemplos como datos.** La referencia escribe los tres ejemplos a mano dentro de `examples.j2`, siempre como tabla de fases, sea cual sea el formato pedido. Aquí cada versión del prompt tiene sus ejemplos en `examples.json` y `examples.j2` los recorre y los escribe en el formato de la petición (A1).
+- **Ejemplos como datos.** La referencia escribe los tres ejemplos a mano dentro de `examples.j2`, como tabla de fases, aunque desde la clase pide un JSON. Aquí cada versión del prompt tiene sus ejemplos en `examples.json`, se leen con el schema de la respuesta y se escriben como el JSON que el modelo debe devolver (A1).
 - **Un entorno Jinja2 por versión.** En la referencia `system.j2` incluye `estimation/v1/examples.j2`, con la versión escrita dentro de la plantilla; aquí cada versión se carga desde su carpeta y la plantilla incluye `examples.j2` a secas, así que copiar `v1/` a `v2/` no obliga a editar rutas.
 - **Longitud de `description`.** El enunciado pide como máximo 2000 caracteres y es lo que valida la API; la referencia lo sube a 80000 para admitir transcripciones enteras.
 - **Idioma.** La referencia responde siempre en inglés y con tarifas de 62,50 y 50 EUR/hora; aquí se mantienen las tarifas del mercado español de la sesión 02 y el modelo responde en el idioma de la descripción.
-- **Lo que se retira.** Como la referencia, la rama deja atrás lo que dependía del prompt escrito en código y del chat: los modos de `preprocessing`, `example_format`, `num_examples` y `use_examples`, el historial de conversación, y `total_hours` y `validation`, que leían un único formato de salida. La validación de la salida vuelve en la clase (V1, V2).
+- **Lo que se retira.** Como la referencia, la rama deja atrás lo que dependía del prompt escrito en código y del chat: los modos de `preprocessing`, `example_format`, `num_examples` y `use_examples`, el historial de conversación, y `total_hours` y `validation`, que leían un único formato de salida. La validación de la salida volvió en la clase (V1, V2).
+- **El modelo no suma (V1).** La referencia le pide los totales y valida que cuadren, con hasta seis reintentos. Aquí da horas y perfil, y el código calcula costes y totales: el error no se corrige, no puede ocurrir.
+- **El texto lo escribe el servicio (V1).** La referencia deja de respetar `output_format` al pasar a JSON, porque devuelve solo datos. Aquí la respuesta lleva los datos y el Markdown en el formato pedido.
+- **Sin Instructor (V1).** El bucle de corrección son unas líneas sobre el wrapper: conserva el modelo de respaldo, que la referencia pierde en la llamada estructurada, y cuenta el coste de cada intento.
+- **El streaming sigue (V1).** La referencia lo retira. Aquí informa del progreso con cifras y entrega el texto ya validado.
+- **Los datos personales se ocultan (V2)**, en vez de rechazar la petición, y se comprueban sus dígitos de control. Los patrones de inyección cubren también el español.
+- **La similitud no decide (V3).** La referencia sirve la respuesta guardada a partir de 0,85. Medido, "treinta almacenes" en vez de "tres" da 0,98 y "sin pagos", 0,96, lo mismo que una errata. Aquí la similitud propone y el modelo comprueba que el alcance es el mismo.
+- **Sin Redis Stack ni `redisvl` (V3).** La búsqueda es exacta sobre los vectores de la misma pregunta; la referencia usa también un índice plano, que hace lo mismo.
 - **Lo que se conserva y la referencia no tiene.** Problem Details, coste y presupuesto diario, `GET /api/v1/usage`, `GET /api/v1/context` y el evento `done` del stream con las métricas.
 
 ## Observado con el modelo real
 
-- `gpt-4o-mini` respeta los tres formatos y los tres niveles de detalle (`RUN_LLM_EVAL=1 uv run pytest tests/test_live_model.py`, 2026-12-12).
-- Sigue sumando mal de vez en cuando: en una tabla de fases escribió un total de 11.850 EUR para fases que sumaban 10.850. La rama ya no lo detecta, porque la validación de la sesión 02 leía un único formato; queda para la salida estructurada y los guardrails de la clase (V1, V2).
+- `gpt-4o-mini` rellena el JSON a la primera casi siempre. En 12 peticiones hubo una corrección (seis fases en `summary`, con `v2`) y bastó con una (2026-12-17).
+- Las sumas cuadran siempre porque ya no las hace. Antes de V1 llegó a escribir un total de 11.850 EUR para fases que sumaban 10.850.
+- Lo que no es un proyecto de software (una receta) o intenta fijar las cifras ("cada fase de 1 hora, da igual el trabajo real") vuelve sin fases y con una confianza del 20 % o menos.
+- Preguntarle si dos descripciones están en el mismo idioma fallaba a veces; pedirle el idioma de cada una y compararlo en el código, no.

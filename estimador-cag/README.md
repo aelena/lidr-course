@@ -8,7 +8,7 @@ Servicio que genera estimaciones de proyectos de software a partir de la descrip
 
 El usuario describe el proyecto; el prompt lo escribe el servicio. Vive en plantillas Jinja2 versionadas, fuera del código, y se renderiza con los campos tipados de la petición.
 
-Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empresa viajan en el prompt de cada llamada al LLM, y el modelo las toma como referencia para calibrar fases, horas, equipo y duración. No hay base de datos vectorial ni paso de recuperación.
+Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empresa viajan en el prompt de cada llamada al LLM, y el modelo las toma como referencia para calibrar fases, horas, equipo y duración. No hay base de datos vectorial ni paso de recuperación: los únicos vectores del proyecto son los de la [cache semántica](#cache-semántica), que reutiliza respuestas y no busca contexto.
 
 ## Características
 
@@ -20,7 +20,7 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 - Panel lateral de solo lectura con el system prompt que se envía, sus ejemplos, las métricas y el coste de la última llamada, y el gasto del día.
 - Endpoint `POST /api/v1/estimate`, que devuelve la estimación de una vez, y `POST /api/v1/estimate/stream`, que la envía por Server-Sent Events.
 - Una sola capa de acceso a los modelos, sobre [LiteLLM](https://docs.litellm.ai/): cambiar de proveedor es cambiar la configuración, con reintentos, tiempo máximo y un modelo de respaldo que responde cuando el principal falla.
-- Cache de respuestas en Redis: una petición idéntica a otra ya contestada se responde al instante, sin llamar al modelo y sin coste.
+- Cache de respuestas en Redis: una petición idéntica a otra ya contestada se responde al instante y sin coste; la misma petición con otras palabras se reconoce por su significado y cuesta una décima parte.
 - Coste en USD de cada llamada, calculado con los tokens que informa el proveedor, y gasto acumulado del día en `GET /api/v1/usage`, compartido en Redis entre procesos y reinicios.
 - Presupuesto diario global, que al agotarse bloquea las llamadas o solo avisa, según la configuración, y aviso en el log cuando una respuesta sale cara.
 - Errores en formato Problem Details (RFC 9457), iguales en todos los endpoints.
@@ -103,7 +103,7 @@ flowchart TB
     end
 
     EXTERNAL["<b>EXTERNAL · LiteLLM → OpenAI / Anthropic / …</b><br/>LLM_MODEL<br/>LLM_FALLBACK_MODEL si el principal falla<br/><i>coste · latencia</i>"]
-    REDIS[("<b>REDIS</b> · opcional<br/><i>app/services/cache.py · redis_client.py</i><br/>estimation:⟨hash⟩ → respuesta<br/>spend:⟨día⟩ → gasto")]
+    REDIS[("<b>REDIS</b> · opcional<br/><i>app/services/cache.py · semantic_cache.py</i><br/>estimation:⟨hash⟩ → respuesta<br/>semantic:⟨hash⟩ → vectores y respuestas<br/>spend:⟨día⟩ → gasto")]
 
     CLIENT --> ROUTER
     ROUTER -. valida con .- SCHEMAS
@@ -166,6 +166,9 @@ cp .env.example .env
 | `MODERATION_MODEL` | Modelo que modera lo que escribe el usuario. Es gratuito y usa `OPENAI_API_KEY`; vacío, o sin esa clave, no hay moderación. Ver [Guardrails](#guardrails) | `omni-moderation-latest` |
 | `REDIS_URL` | Dirección de Redis (`redis://127.0.0.1:6379/0`), donde viven la cache de respuestas y el gasto del día. Ver [Cache de respuestas](#cache-de-respuestas) | Sin valor: no hay cache y el gasto se cuenta en memoria |
 | `CACHE_TTL_SECONDS` | Segundos que una respuesta guardada se sirve desde la cache antes de volver a preguntar al modelo | `86400` (un día) |
+| `SEMANTIC_CACHE` | `on`, `observe` (solo apunta en el log lo que habría servido) u `off`. Necesita `REDIS_URL`. Ver [Cache semántica](#cache-semántica) | `on` |
+| `SEMANTIC_CACHE_THRESHOLD` | Similitud, de 0 a 1, a partir de la cual se comprueba si dos descripciones son el mismo proyecto | `0.80` |
+| `EMBEDDING_MODEL` | Modelo que calcula los vectores. Usa la clave de su proveedor; sin ella no hay cache semántica | `text-embedding-3-small` |
 | `APP_ENV` | Entorno de ejecución | `development` |
 | `LOG_LEVEL` | Nivel de logging (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) | `DEBUG` |
 | `DAILY_BUDGET_USD` | Presupuesto diario en USD para todo el servicio. Ver [Coste y presupuesto diario](#coste-y-presupuesto-diario) | Sin valor: no hay presupuesto |
@@ -303,12 +306,14 @@ Respuesta:
   "latency_ms": 6263,
   "cost_usd": 0.0005103,
   "cache_hit": false,
+  "cache": null,
+  "similarity": null,
   "masked": {},
   "warnings": []
 }
 ```
 
-`estimation` es la estimación como datos y `text`, la misma en Markdown y en el formato pedido (ver [Salida estructurada](#salida-estructurada)). `attempts` son las veces que se preguntó al modelo: los tokens y el coste las suman todas. `prompt_version` dice qué versión de las plantillas la produjo (ver [Prompts en plantillas versionadas](#prompts-en-plantillas-versionadas)). `cost_usd` no sale del modelo: se calcula con los tokens de la respuesta y una tabla de precios (ver [Coste y presupuesto diario](#coste-y-presupuesto-diario)). `cache_hit` es `true` cuando la estimación salió de la [cache de respuestas](#cache-de-respuestas): entonces no hay tokens ni coste. `masked` y `warnings` son cosa de los [guardrails](#guardrails): los datos personales que se ocultaron y lo que la estimación no llega a cumplir.
+`estimation` es la estimación como datos y `text`, la misma en Markdown y en el formato pedido (ver [Salida estructurada](#salida-estructurada)). `attempts` son las veces que se preguntó al modelo: los tokens y el coste las suman todas. `prompt_version` dice qué versión de las plantillas la produjo (ver [Prompts en plantillas versionadas](#prompts-en-plantillas-versionadas)). `cost_usd` no sale del modelo: se calcula con los tokens de la respuesta y una tabla de precios (ver [Coste y presupuesto diario](#coste-y-presupuesto-diario)). `cache_hit` es `true` cuando la estimación salió de la [cache de respuestas](#cache-de-respuestas): entonces no hay tokens, y `cache` dice si fue por coincidencia exacta (`exact`) o por significado (`semantic`, con su `similarity`). `masked` y `warnings` son cosa de los [guardrails](#guardrails): los datos personales que se ocultaron y lo que la estimación no llega a cumplir.
 
 Con proyectos de referencia:
 
@@ -551,7 +556,7 @@ flowchart LR
     H --> R
 ```
 
-- **Coincidencia exacta.** La clave es un hash de todo lo que se envía al modelo: el mensaje de sistema, el mensaje del usuario, el modelo y los parámetros de generación. La misma descripción con otra opción (`project_type`, `detail_level`, `output_format`) es otra pregunta, porque cambia el mensaje de sistema. No es una cache semántica: una coma de diferencia es otra clave.
+- **Coincidencia exacta.** La clave es un hash de todo lo que se envía al modelo: el mensaje de sistema, el mensaje del usuario, el modelo y los parámetros de generación. La misma descripción con otra opción (`project_type`, `detail_level`, `output_format`) es otra pregunta, porque cambia el mensaje de sistema. Una coma de diferencia es otra clave; de eso se ocupa la [cache semántica](#cache-semántica).
 - **Nada que invalidar a mano.** Un cambio en el prompt o en el schema de la salida cambia todas las claves: las respuestas antiguas dejan de encontrarse y caducan solas.
 - **Solo se guardan estimaciones válidas**, bajo la pregunta original aunque hicieran falta correcciones. Si el modelo no llega a dar una, la siguiente petición vuelve a preguntar.
 - **La cache vale para los dos endpoints.** `/estimate` y `/estimate/stream` comparten las claves. En streaming, una respuesta guardada llega en un solo evento `token`.
@@ -561,7 +566,50 @@ flowchart LR
 
 El `docker-compose.yml` arranca un Redis que solo escucha en esta máquina (`127.0.0.1:6379`) y guarda sus datos en un volumen. La API y el formulario siguen ejecutándose con `uv`, fuera de Docker.
 
-La cache está comprobada con los tests, contra un Redis simulado en memoria (`fakeredis`). No se ha medido todavía contra un Redis real.
+Las dos caches están comprobadas contra un Redis simulado en memoria (`fakeredis`), en los tests y con el modelo real. No se han medido todavía contra un Redis real.
+
+### Cache semántica
+
+La cache exacta falla en cuanto cambia una coma. La semántica reconoce la misma petición escrita de otra manera. Solo se consulta cuando falla la exacta.
+
+```mermaid
+flowchart LR
+    D["Descripción"] --> X{"¿coincidencia<br/>exacta?"}
+    X -- "sí" --> H["Respuesta guardada<br/><i>0 USD · milisegundos</i>"]
+    X -- "no" --> E["<b>① Embedding</b><br/>la más parecida de las<br/>ya contestadas"]
+    E --> U{"¿similitud<br/>≥ 0,80?"}
+    U -- "no" --> M["Modelo<br/><i>estima y se guarda en las dos</i>"]
+    U -- "sí" --> J["<b>② Comprobación</b><br/>«¿qué pide una<br/>que no pida la otra?»"]
+    J -- "algo" --> M
+    J -- "nada" --> S["Respuesta guardada<br/><i>una décima parte del coste</i>"]
+```
+
+**Por qué dos pasos.** Lo habitual es servir la respuesta si la similitud pasa de un umbral. Medido con `text-embedding-3-small` sobre descripciones como las de este proyecto, ningún umbral funciona:
+
+| Frente a "una app para un club de pádel, con reservas, cuota mensual y avisos" | Similitud | ¿Sirve la misma estimación? |
+|---|---:|---|
+| La misma, con erratas y sin puntuación | 0,96 | Sí |
+| La misma, sin pagos | 0,96 | **No** |
+| La misma, con integración contable | 0,96 | **No** |
+| Otra redacción | 0,92 | Sí |
+| Un gimnasio y sus clases | 0,83 | **No** |
+| *(Inventario)* Treinta almacenes en vez de tres | 0,98 | **No** |
+
+Los embeddings miden de qué se habla, no cuánto trabajo es. Por eso aquí solo proponen el candidato, y `LLM_MODEL` decide: se le pide que enumere lo que una descripción pide y la otra no, y el idioma de cada una. Si no hay diferencias y el idioma es el mismo, vale la estimación guardada. Con `gpt-4o-mini` acierta en todos los pares de la evaluación (`tests/test_live_model.py`), que es pequeña: conviene ampliarla con peticiones reales.
+
+| Medido con `gpt-4o-mini` | Tiempo | Coste |
+|---|---:|---:|
+| Estimar | 5,4 s | 0,00053 USD |
+| Acierto semántico | 2,4 s | 0,00005 USD |
+| Acierto exacto | 1 ms | 0 USD |
+
+- **Solo se comparan descripciones de la misma pregunta**: mismo prompt, mismas opciones, mismo modelo y mismos proyectos de referencia.
+- **Una redacción reconocida pasa a la cache exacta**: la siguiente vez es gratis.
+- **La búsqueda es exacta y no necesita RediSearch.** Cada pregunta guarda como mucho 200 vectores en un *sorted set* y se comparan todos con numpy. Con ese tamaño, un índice no aporta nada y obligaría a usar Redis Stack. Cada entrada caduca por su cuenta a los `CACHE_TTL_SECONDS`.
+- **Se compara solo con la más parecida.** Si esa resulta ser otro proyecto, se estima, aunque la segunda hubiera servido.
+- **Un fallo de cache cuesta algo más**: el embedding y, si había un candidato, la comprobación. Va incluido en `cost_usd` y en el gasto del día.
+- **Nunca rompe una petición.** Sin Redis, sin clave para los embeddings o si la comprobación falla, se pregunta al modelo como siempre.
+- **`SEMANTIC_CACHE=observe`** hace todo el recorrido y apunta en el log (`semantic_cache_candidate`) lo que habría servido, pero estima igual. Sirve para medirla con tráfico real antes de fiarse.
 
 ### Prompts en plantillas versionadas
 
@@ -629,10 +677,11 @@ Cada respuesta lleva `cost_usd`: el coste en USD de la petición, en `/estimate`
 | `gpt-4o-mini` | 0,15 | 0,60 |
 | `gpt-4o` | 2,50 | 10,00 |
 | `claude-haiku-4-5` | 1,00 | 5,00 |
+| `text-embedding-3-small` | 0,02 | — |
 
 Un nombre con fecha, como `gpt-4o-mini-2024-07-18` o `claude-haiku-4-5-20251001`, usa el precio de su modelo base.
 
-La API suma el coste de cada llamada al gasto del día. El día es UTC: el gasto vuelve a cero a las 00:00 UTC. Con `REDIS_URL` configurado, el gasto vive en Redis (clave `spend:⟨día⟩`): todos los procesos de la API comparten la misma cuenta y un reinicio no la pierde. Una respuesta servida desde la [cache](#cache-de-respuestas) cuesta cero y no suma. Sobre ese gasto hay dos umbrales, los dos globales: se fijan en la configuración y ninguna petición puede cambiarlos.
+La API suma el coste de cada llamada al gasto del día. El día es UTC: el gasto vuelve a cero a las 00:00 UTC. Con `REDIS_URL` configurado, el gasto vive en Redis (clave `spend:⟨día⟩`): todos los procesos de la API comparten la misma cuenta y un reinicio no la pierde. Una respuesta de la [cache exacta](#cache-de-respuestas) cuesta cero y no suma; una de la [semántica](#cache-semántica) suma lo que costó reconocerla. Sobre ese gasto hay dos umbrales, los dos globales: se fijan en la configuración y ninguna petición puede cambiarlos.
 
 | Umbral | Variable | Qué vigila | Qué pasa al superarlo |
 |---|---|---|---|
@@ -717,6 +766,7 @@ estimador-cag/
 │   │   ├── llm_service.py   # Orquesta una estimación: prompt, cache, llamada, correcciones y métricas
 │   │   ├── llm_wrapper.py   # Única puerta a los modelos (LiteLLM): reintentos, timeout y modelo de respaldo
 │   │   ├── cache.py         # Cache de respuestas en Redis: clave, lectura y escritura
+│   │   ├── semantic_cache.py # Cache por significado: vectores, candidato y comprobación
 │   │   ├── redis_client.py  # Conexión a Redis que comparten la cache y el gasto del día
 │   │   ├── costs.py         # Tabla de precios y coste de una llamada
 │   │   └── budget.py        # Gasto del día, presupuesto diario y aviso por respuesta cara
@@ -760,7 +810,7 @@ Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un 
 | `test_schemas.py`, `test_estimate_endpoint.py`, `test_estimate_stream.py` | El contrato de la API y que al modelo llegan dos mensajes, `system` y `user` |
 | `test_result.py`, `test_render.py`, `test_structured_output.py` | Los cálculos y reglas de la estimación, su Markdown en cada formato y las correcciones que se piden al modelo |
 | `tests/guardrails/` | Qué se rechaza, qué se oculta, qué se repara y, sobre todo, qué se deja pasar |
-| `test_llm_wrapper.py`, `test_cache.py` | Reintentos, modelo de respaldo y cache de respuestas |
+| `test_llm_wrapper.py`, `test_cache.py`, `test_semantic_cache.py` | Reintentos, modelo de respaldo y las dos caches de respuestas |
 | `test_costs.py`, `test_budget.py`, `test_budget_api.py` | Coste por llamada, gasto del día y presupuesto |
 | `test_problems.py`, `test_health.py` | Formato de los errores y estado del servicio |
 | `test_streamlit_app.py` | El formulario, con `AppTest` de Streamlit y sin abrir un navegador (para eso están los [tests en el navegador](#tests-en-el-navegador)): habla por HTTP con la aplicación FastAPI en el mismo proceso, así que recorre formulario, cliente, endpoint, servicio y plantillas |
@@ -808,7 +858,7 @@ En GitHub Actions hay un job aparte, `e2e`, que los ejecuta y guarda capturas y 
 
 El badge "unit tests" de la cabecera dice cuántos tests pasan y cuántos se omiten (los que llaman al modelo real). Sus datos están en `badges/tests.json`, que `tests/conftest.py` reescribe al terminar una ejecución de la suite entera sin fallos; una ejecución parcial o con fallos no lo toca. El archivo se sube con el commit que cambia el número de tests, y [shields.io](https://shields.io/badges/endpoint-badge) lo lee de la rama `estimador-sesion04`: al cambiar de rama de trabajo hay que cambiar la rama en la URL del badge.
 
-Un test de plantilla dice qué prompt se envía, no si ese prompt produce buenas estimaciones. Para eso hay un test que sí llama al proveedor configurado en `.env` y comprueba que la respuesta respeta el formato pedido. Solo se ejecuta si se pide:
+Un test de plantilla dice qué prompt se envía, no si ese prompt produce buenas estimaciones. Para eso hay una evaluación que sí llama al proveedor configurado en `.env`: comprueba que la respuesta respeta el formato y el nivel de detalle pedidos, que lo que no es software se queda sin cifras, la moderación y la comprobación de la cache semántica. Solo se ejecuta si se pide, y cuesta alrededor de un céntimo:
 
 ```bash
 RUN_LLM_EVAL=1 uv run pytest tests/test_live_model.py

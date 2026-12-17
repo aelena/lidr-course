@@ -32,6 +32,12 @@ class Settings(BaseSettings):
     # Redis holds the answer cache and the daily spend. None = no cache, spend in memory.
     redis_url: str | None = None
     cache_ttl_seconds: int = Field(default=86_400, gt=0)
+    # Answers also serve other wordings of the same project. "observe" looks and logs
+    # what it would have served, but asks the model all the same. Needs Redis.
+    semantic_cache: Literal["off", "observe", "on"] = "on"
+    # Similarity from which two descriptions are worth comparing; it does not decide a hit.
+    semantic_cache_threshold: float = Field(default=0.80, ge=0, le=1)
+    embedding_model: str = "text-embedding-3-small"
     app_env: str = "development"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "DEBUG"
     # Spending thresholds, global to the service; None switches a threshold off.

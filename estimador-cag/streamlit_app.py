@@ -80,7 +80,12 @@ def show_metrics(panel: DeltaGenerator, context: dict[str, Any], call: dict[str,
         st.markdown(f"**Modelo:** `{call['model']}` ({call['provider']})")
         st.markdown(f"**Versión del prompt:** `{call['prompt_version']}`")
         if call.get("cache_hit"):
-            st.info("Servida desde la cache: no se ha llamado al modelo.")
+            st.info(
+                "Servida desde la cache: no se ha llamado al modelo."
+                if call["cache"] == "exact"
+                else "Servida desde la cache: es la estimación de otra descripción del mismo "
+                f"proyecto (similitud {call['similarity']:.2f})."
+            )
         left, right = st.columns(2)
         left.metric("Tokens de entrada", thousands(call["input_tokens"]))
         right.metric("Tokens de salida", thousands(call["output_tokens"]))

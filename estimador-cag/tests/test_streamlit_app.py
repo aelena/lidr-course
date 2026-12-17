@@ -14,9 +14,9 @@ from streamlit.testing.v1 import AppTest
 from app.main import app as api
 from app.prompts.loader import render_estimation_prompt
 from app.schemas.estimation import DetailLevel, EstimationRequest, OutputFormat, ProjectType
-from app.services import budget
+from app.services import budget, semantic_cache
 from app.services.llm_service import LLMServiceError
-from tests.conftest import ANSWER, BODY, DRAFT_JSON
+from tests.conftest import ANSWER, BODY, DRAFT_JSON, ESTIMATION
 from ui import api_client
 
 APP = Path(__file__).parent.parent / "streamlit_app.py"
@@ -308,6 +308,17 @@ def test_an_answer_from_the_cache_is_marked_in_the_sidebar(app, model, redis):
     assert len(model.calls) == 1
     assert any("cache" in note.value for note in app.sidebar.info)
     assert _metrics(app)["Coste"] == "0,00000 USD"
+
+
+def test_an_answer_found_by_its_meaning_says_so(app, model, redis, spending, monkeypatch):
+    stored = {"estimation": ESTIMATION, "model": "gpt-4o-mini"}
+    hit = semantic_cache.Near("Otra descripción", stored, 0.9312)
+    monkeypatch.setattr(semantic_cache, "lookup", lambda *_: semantic_cache.Lookup(hit, None, (0.00004,)))
+
+    _submit(app)
+
+    assert "otra descripción del mismo proyecto (similitud 0.93)" in app.sidebar.info[0].value
+    assert model.calls == []
 
 
 def test_a_corrected_answer_says_how_many_attempts_it_took(app, model):
