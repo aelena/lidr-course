@@ -32,6 +32,7 @@ testpaths = ["tests"]
 dev = [
     "fakeredis>=2.41.0",
     "fpdf2>=2.9.0",
+    "imageio-ffmpeg>=0.8.2",
     "pytest>=9.2.0",
     "pytest-playwright>=0.10.0",
 ]

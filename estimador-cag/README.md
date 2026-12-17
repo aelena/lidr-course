@@ -4,7 +4,7 @@
 [![Tests](https://img.shields.io/github/actions/workflow/status/aelena/lidr-course/tests.yml?style=flat&logo=github&label=tests)](https://github.com/aelena/lidr-course/actions/workflows/tests.yml) [![Unit tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Faelena%2Flidr-course%2Festimador-sesion05%2Festimador-cag%2Fbadges%2Ftests.json&style=flat&logo=pytest&logoColor=white)](tests/) [![Version](https://img.shields.io/badge/version-0.1.0-blue?style=flat)](https://github.com/aelena/lidr-course/blob/estimador-cag/estimador-cag/pyproject.toml) [![Python](https://img.shields.io/badge/python-3.14+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/fastapi-0.165+-009688?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![Tested with pytest](https://img.shields.io/badge/tested%20with-pytest-0A9EDC?style=flat&logo=pytest&logoColor=white)](https://docs.pytest.org/)
 <!-- badges-end -->
 
-Servicio que genera estimaciones de proyectos de software a partir de la descripción de un proyecto y tres opciones cerradas: tipo de proyecto, nivel de detalle y formato de salida. Es una API HTTP con un formulario en el navegador que la consume.
+Servicio que genera estimaciones de proyectos de software a partir de la descripción de un proyecto y tres opciones cerradas: tipo de proyecto, nivel de detalle y formato de salida. La estimación se afina conversando: cada mensaje o documento nuevo cambia el proyecto, y el servicio recuerda de qué se está hablando. Es una API HTTP con una página en el navegador que la consume.
 
 El usuario describe el proyecto; el prompt lo escribe el servicio. Vive en plantillas Jinja2 versionadas, fuera del código, y se renderiza con los campos tipados de la petición.
 
@@ -12,7 +12,7 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 
 ## Características
 
-- Formulario en Streamlit, cliente HTTP de la API: descripción del proyecto, tipo, nivel de detalle y formato de salida. Mientras el modelo escribe se ve por qué fase va; la estimación aparece cuando está validada.
+- Página en Streamlit, cliente HTTP de la API: mensaje, documentos, tipo de proyecto, nivel de detalle y formato de salida, con la memoria del proyecto siempre a la vista. Mientras el modelo escribe se ve por qué fase va; la estimación aparece cuando está validada.
 - Conversaciones: cada mensaje añade, cambia o corrige el proyecto y se estima como queda. El historial es una ventana de los últimos turnos; los hechos del proyecto (nombre, equipo, tecnologías, alcance) se guardan aparte y no se olvidan.
 - Adjuntos en PDF y Word, leídos en el servicio o enviados a la Files API del proveedor, según la configuración.
 - Contrato tipado con Pydantic: la petición es una descripción acotada y tres enums; cualquier otra cosa se rechaza con un `422` antes de llegar al modelo.
@@ -132,6 +132,34 @@ flowchart TB
     class REDIS store
 ```
 
+Un turno de una [conversación](#conversaciones) recorre ese mismo camino, con dos paradas más: antes, se leen los adjuntos y se reúne lo que la sesión recuerda; después, se apuntan los hechos que han cambiado.
+
+```mermaid
+sequenceDiagram
+    participant C as Cliente
+    participant R as routers/sessions.py
+    participant T as services/conversation.py
+    participant A as attachments.py
+    participant S as Session
+    participant L as services/llm_service.py
+    participant M as Modelo
+    C->>R: POST /sessions/{id}/estimate (multipart)
+    R->>T: mensaje + archivos
+    T->>T: screen: inyección, datos personales
+    T->>A: PDF / Word
+    A-->>T: texto limpio (o file_id, en modo upload)
+    S-->>T: historial, hechos y documentos
+    T->>L: system + historial + mensaje
+    L->>M: ¿en cache? si no, estimar y corregir
+    M-->>L: JSON
+    L-->>T: estimación validada
+    T-->>C: texto (en streaming, ya se puede leer)
+    T->>M: ¿qué hechos ha cambiado este turno?
+    M-->>T: cambios
+    T->>S: añade el turno, los documentos y los hechos
+    T-->>C: estado de la conversación
+```
+
 ## Requisitos
 
 - Python 3.14 o superior
@@ -200,7 +228,7 @@ El estimador son dos procesos: la API, que renderiza el prompt y llama al LLM, y
 ```mermaid
 flowchart LR
     B["Navegador"] --> S["<b>Formulario</b><br/>streamlit_app.py · ui/api_client.py<br/><i>sin API key, no escribe el prompt<br/>ni llama al LLM</i>"]
-    S -- "HTTP · SSE<br/>POST /api/v1/estimate/stream<br/>GET /api/v1/context<br/>GET /api/v1/usage" --> A["<b>API</b><br/>FastAPI · app/<br/><i>contrato tipado, plantillas del prompt,<br/>API key</i>"]
+    S -- "HTTP · SSE<br/>POST /api/v1/sessions<br/>POST …/estimate/stream · multipart<br/>GET /api/v1/context<br/>GET /api/v1/usage" --> A["<b>API</b><br/>FastAPI · app/<br/><i>contrato tipado, plantillas del prompt,<br/>conversaciones, API key</i>"]
     C["curl · Swagger · otros clientes"] --> A
     A -- "LiteLLM" --> L["OpenAI / Anthropic / …"]
     A -. "opcional" .-> R[("Redis<br/><i>cache de respuestas<br/>gasto del día</i>")]
@@ -225,25 +253,28 @@ docker compose up -d
 
 ### Formulario
 
-![Se envía el formulario, la página cuenta las fases que el modelo lleva escritas y aparece la estimación como una tabla, con las métricas de la llamada en el panel lateral](docs/capturas/estimacion.gif)
+![Una conversación de tres turnos: se describe la app, se adjunta la especificación en PDF y se quitan los pagos. En el panel lateral, la memoria del proyecto gana el nombre y las tecnologías del documento y pierde Stripe](docs/capturas/conversacion.gif)
 
-Grabado por los [tests en el navegador](#tests-en-el-navegador), con un modelo simulado.
+Grabado por los [tests en el navegador](#tests-en-el-navegador), con un modelo simulado. También [en vídeo](docs/capturas/conversacion.mp4), con más definición.
 
-El formulario tiene los cuatro campos del contrato de la API y uno más para elegir la versión del prompt:
+Al abrir la página empieza una conversación. El primer mensaje cuenta el proyecto; los siguientes, lo que cambia. Debajo del formulario está la estimación del proyecto tal como queda, y más abajo, plegadas, las de los turnos anteriores con su total, para comparar.
 
 | Campo | Control | Opciones |
 |---|---|---|
-| Descripción del proyecto | Área de texto | Entre 20 y 2000 caracteres |
+| Transcripción o descripción del proyecto; después, "Qué cambia en el proyecto" | Área de texto | Entre 3 y 20.000 caracteres |
+| Documentos del proyecto | Selector de varios archivos | PDF y Word, hasta 10 MB cada uno. Valen para toda la conversación: no hay que volver a adjuntarlos |
 | Tipo de proyecto | Desplegable | Producto web (SaaS), App móvil, Herramienta interna, Pipeline de datos |
 | Nivel de detalle | Botones de opción | Resumen, Medio, Detallado |
 | Formato de salida | Botones de opción | Tabla de fases, Lista de partidas, Texto narrativo |
 | Versión del prompt | Desplegable | Las que informa la API (`v1`, `v2`); no forma parte del cuerpo de la petición, viaja en la query |
 
-Al pulsar "Generar estimación", el formulario construye un `EstimationRequest` y lo envía a `POST /api/v1/estimate/stream`. Mientras el modelo escribe, la página dice cuántas fases lleva (y si está corrigiendo una respuesta rechazada); el texto aparece de una vez, cuando la estimación ya está validada. La última estimación se guarda en `st.session_state`, así que sigue en pantalla mientras dure la sesión del navegador.
+Al pulsar "Generar estimación", la página envía el mensaje a `POST /api/v1/sessions/{session_id}/estimate/stream`. Mientras el modelo escribe, dice cuántas fases lleva (y si está corrigiendo una respuesta rechazada); el texto aparece de una vez, cuando la estimación ya está validada. Si algo falla, el formulario conserva lo escrito y los archivos, para corregirlo o reintentar.
 
-Ya no es un chat. Con un cuadro de texto libre, el usuario tenía que saber pedir: qué formato, cuánto detalle. Ahora elige entre opciones cerradas y el servicio escribe el prompt, de modo que dos usuarios que piden lo mismo reciben lo mismo, cada combinación se puede probar, y la cache acierta más porque las peticiones se parecen.
+Es una conversación, pero no un chat libre: el usuario escribe sobre el proyecto y elige cómo lo quiere entre opciones cerradas. El prompt lo sigue escribiendo el servicio.
 
-El formulario no importa nada de `app/`: solo conoce la API por HTTP (`ui/api_client.py`), donde están también los valores de cada opción. Un test comprueba que coinciden con los enums de la API. Si la API no está arrancada, la página lo dice y ofrece reintentar. Si la API devuelve un problema (una descripción demasiado corta, un fallo del proveedor, el presupuesto diario agotado), se muestra su título y su detalle.
+"Nueva conversación" empieza otra desde cero. El `session_id` vive en `st.session_state`, así que cada pestaña tiene la suya y recargar la página empieza otra. Si la API se ha reiniciado y ya no recuerda la conversación, la página lo dice, abre una nueva y deja en pantalla las estimaciones que había.
+
+La página no importa nada de `app/`: solo conoce la API por HTTP (`ui/api_client.py`), donde están también los valores de cada opción. Unos tests comprueban que coinciden con los de la API. Si la API no está arrancada, la página lo dice y ofrece reintentar. Si la API devuelve un problema (un adjunto ilegible, un fallo del proveedor, el presupuesto diario agotado), se muestra su título y su detalle.
 
 La dirección de la API se lee de `ESTIMATOR_API_BASE_URL`: variable de entorno o `.env`, después los [secretos de Streamlit](https://docs.streamlit.io/develop/concepts/connections/secrets-management), y por defecto `http://127.0.0.1:8000`.
 
@@ -253,12 +284,13 @@ La barra lateral (se pliega con la flecha de su esquina) muestra, sin permitir e
 
 | Sección | Contenido |
 |---|---|
-| Última llamada | Modelo y proveedor, versión del prompt, un aviso si la respuesta salió de la cache, tokens de entrada, tokens de salida, tiempo total, tiempo hasta el primer token y coste en USD. Llegan en el evento `done` del stream y se actualizan al terminar cada respuesta |
-| Gasto de hoy | Lo que la API lleva gastado en el día UTC y, si hay presupuesto diario, el presupuesto y una barra con la parte consumida. Lo informa `GET /api/v1/usage` y se actualiza al terminar cada respuesta |
-| System prompt | El mensaje de sistema que la API renderiza para las opciones de la última estimación (o para las opciones por defecto, antes de la primera). Lo informa `GET /api/v1/context` |
+| Memoria del proyecto | Lo que el servicio ha apuntado: nombre, equipo, tecnologías y alcance; los documentos adjuntos, y cuántos turnos viajan todavía al modelo. Es el `project_metadata` de la API, y permite ver si el extractor se ha equivocado |
+| Última llamada | Modelo y proveedor, versión del prompt, un aviso si la respuesta salió de la cache, tokens de entrada, tokens de salida, tiempo total, tiempo hasta el primer token y coste en USD. Los tokens y los tiempos son los de la estimación; el coste incluye también extraer los hechos |
+| Gasto de hoy | Lo que la API lleva gastado en el día UTC y, si hay presupuesto diario, el presupuesto y una barra con la parte consumida. Lo informa `GET /api/v1/usage` |
+| System prompt | El mensaje de sistema que recibirá el próximo mensaje con las últimas opciones; termina con la memoria del proyecto. Lo informa `GET /api/v1/context?session_id=` |
 | Ejemplos incluidos | Las estimaciones anteriores que viajan dentro del system prompt, cada una con su descripción, sus horas y su coste |
 
-El gasto de hoy no es el de la sesión del navegador: es el de la API entera, con las llamadas de cualquier cliente, así que "Nueva estimación" no lo pone a cero. Cuando el presupuesto está agotado, el panel lo avisa y dice si la API está rechazando las llamadas o solo dejando el aviso en su log.
+El gasto de hoy no es el de la conversación: es el de la API entera, con las llamadas de cualquier cliente. Cuando el presupuesto está agotado, el panel lo avisa y dice si la API está rechazando las llamadas o solo dejando el aviso en su log.
 
 ### Generar una estimación con la API
 
@@ -500,7 +532,7 @@ En Windows, Git Bash y PowerShell pueden enviar los acentos en una codificación
 | `GET` | `/api/v1/sessions/{session_id}` | Lo que recuerda una conversación: hechos del proyecto, documentos y turnos. Solo lectura |
 | `POST` | `/api/v1/sessions/{session_id}/estimate` | Estima el proyecto tras un mensaje más, con adjuntos opcionales (`multipart/form-data`). Admite `?prompt_version=` |
 | `POST` | `/api/v1/sessions/{session_id}/estimate/stream` | El mismo turno en streaming, con los eventos de `/estimate/stream`; el `done` trae además `session` y `memory_updated` |
-| `GET` | `/api/v1/context` | System prompt y ejemplos que envía una petición con las opciones dadas en la query (`project_type`, `detail_level`, `output_format`, `prompt_version`; todas opcionales). Solo lectura, no llama al modelo |
+| `GET` | `/api/v1/context` | System prompt y ejemplos que envía una petición con las opciones dadas en la query (`project_type`, `detail_level`, `output_format`, `prompt_version`; todas opcionales). Con `session_id`, el del próximo mensaje de esa conversación. Solo lectura, no llama al modelo |
 | `GET` | `/api/v1/usage` | Gasto del día (UTC), presupuesto diario y lo que queda de él (solo lectura) |
 | `GET` | `/health` | Estado del servicio, entorno, proveedor y modelo |
 | `GET` | `/docs` | Documentación Swagger |
@@ -574,7 +606,7 @@ Un cuerpo inválido devuelve `422` antes de empezar a transmitir.
 
 En Windows, usa `127.0.0.1` en lugar de `localhost` en los clientes: `localhost` prueba antes IPv6, donde uvicorn no escucha, y cada conexión tarda unos dos segundos más.
 
-El formulario consume este endpoint. Por debajo, el endpoint llama a `stream_estimation`, en `app/services/llm_service.py`, que también se puede usar directamente desde Python:
+El formulario consume el equivalente de las conversaciones, con los mismos eventos. Por debajo, el endpoint llama a `stream_estimation`, en `app/services/llm_service.py`, que también se puede usar directamente desde Python:
 
 ```python
 from app.schemas.estimation import EstimationRequest
@@ -923,9 +955,9 @@ estimador-cag/
 │   │   └── budget.py        # Gasto del día, presupuesto diario y aviso por respuesta cara
 ├── badges/tests.json        # Datos del badge de tests del README; los escribe la suite
 ├── docs/sesiones/            # Enunciado y criterios de aceptación de cada sesión
-├── docs/capturas/            # Capturas y GIF del formulario, sacados de los tests en el navegador
+├── docs/capturas/            # Capturas y vídeo de la página, sacados de los tests en el navegador
 ├── tests/                   # Tests unitarios y de integración: no abren navegador ni llaman al modelo
-├── e2e/                     # Tests en un navegador real, con Playwright
+├── e2e/                     # Tests en un navegador real, con Playwright y CDP; graban el vídeo
 ├── .env.example
 ├── docker-compose.yml       # Redis para desarrollo local
 ├── ui/
@@ -990,22 +1022,31 @@ flowchart LR
 
 La API corre en un hilo del propio proceso de tests, y por eso el modelo se puede sustituir por un doble, igual que en los tests unitarios: no hace falta API key ni se gastan tokens. El formulario corre como en producción, en su propio proceso, y solo conoce la API por su dirección. Cada test parte de la página recién cargada y sin gasto acumulado.
 
-Comprueban lo que solo se ve en un navegador: que la página es un formulario con sus cuatro campos, que la respuesta acaba pintada como una tabla HTML, que el panel lateral muestra las cifras enteras, que las opciones elegidas con el ratón llegan al modelo como el prompt esperado y que un error de la API se lee en la página. Ya han servido: la primera ejecución enseñó que el coste y una etiqueta salían cortados en el panel lateral y que dos líneas de la estimación se pintaban pegadas, cosas que `AppTest` no ve porque no dibuja nada.
+El modelo simulado (`e2e/doubles.py`) no repite una respuesta fija: busca unas pocas palabras en lo que recibe y añade o quita fases según lo que encuentre. Así, si la fase de SAP aparece en la tabla es que el PDF ha llegado hasta él. No dice nada de cómo se comporta un modelo real; para eso está la evaluación de más abajo.
 
-Cada ejecución deja capturas en `e2e-results/capturas/` (ignorado por git). Las imágenes de `docs/capturas/` salen de una ejecución y se copian a mano; el texto de la estimación que se ve en ellas es el del modelo simulado.
+| Archivo | Qué comprueba |
+|---|---|
+| `test_formulario.py` | La página y sus campos, la respuesta pintada como una tabla HTML, las cifras del panel lateral, que las opciones elegidas con el ratón llegan al modelo y que un error se lee en la página |
+| `test_conversacion.py` | Tres turnos con un PDF y la memoria cambiando a la vista; releer un turno anterior; empezar de nuevo; dos pestañas, dos conversaciones; un escaneado rechazado sin perder el mensaje; un doble clic impaciente |
+| `test_conversacion.py`, por CDP | Que el navegador solo habla con el formulario (ni con la API ni con el proveedor, y sin rastro de la clave), que no hay errores en la consola, que la página cabe en un móvil y que funciona con una red lenta |
 
-Los GIF de este README son los vídeos de dos tests, grabados despacio y convertidos con ffmpeg:
+Playwright maneja la página como lo haría una persona. Lo que una persona no hace (mirar el tráfico, leer la consola, hacerse pasar por un móvil, filmar la pantalla) se le pide directamente a Chromium por el [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/), en `e2e/cdp.py`.
+
+Cada ejecución deja capturas en `e2e-results/capturas/` y la conversación en `e2e-results/conversacion.mp4` y `.gif` (ignorados por git). Para un vídeo que se pueda seguir, escrito a velocidad humana:
 
 ```bash
-E2E_PAUSE=0.12 uv run pytest e2e --video on --output e2e-results/gif --slowmo 350 -k "rendered_table or too_short"
-ffmpeg -ss 0.6 -i video.webm -vf "fps=8,scale=900:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none" estimacion.gif
+E2E_FILM=1 E2E_PAUSE=0.06 uv run pytest e2e -k three_turns
 ```
 
-`E2E_PAUSE` son los segundos que el modelo simulado espera entre fragmento y fragmento, y `--slowmo`, los milisegundos entre una acción del navegador y la siguiente.
+`E2E_PAUSE` son los segundos que el modelo simulado espera entre fragmento y fragmento. Los fotogramas los manda Chromium (`Page.startScreencast`) cada vez que repinta, cada uno con su instante, y `ffmpeg` (incluido en la dependencia `imageio-ffmpeg`) los monta respetando esos tiempos. Las imágenes de `docs/capturas/` salen de ahí y se copian a mano; las estimaciones que se ven son las del modelo simulado.
 
-| El formulario | Una estimación terminada | Una descripción demasiado corta |
-|---|---|---|
-| ![El formulario vacío](docs/capturas/01-formulario.png) | ![La estimación en tabla de fases](docs/capturas/02-estimacion.png) | ![Se envía una descripción de siete caracteres y la página muestra el problema que devuelve la API](docs/capturas/descripcion-corta.gif) |
+| La página al abrirla | El primer turno |
+|---|---|
+| ![El formulario vacío, con la memoria del proyecto en blanco](docs/capturas/01-formulario.png) | ![La estimación en tabla de fases](docs/capturas/02-estimacion.png) |
+
+| Tres turnos después | Un PDF escaneado |
+|---|---|
+| ![La estimación sin pagos, los dos turnos anteriores plegados y la memoria del proyecto completa](docs/capturas/03-conversacion.png) | ![La página explica que el PDF no tiene texto y conserva el mensaje y el archivo](docs/capturas/04-adjunto-rechazado.png) |
 
 En GitHub Actions hay un job aparte, `e2e`, que los ejecuta y guarda capturas y vídeos como artefacto de la ejecución.
 

@@ -265,3 +265,14 @@ def test_the_context_of_another_version_shows_its_prompt_and_its_examples(client
 def test_the_context_calls_no_model(client, model):
     assert client.get(CONTEXT).status_code == 200
     assert model.calls == []
+
+
+def test_the_context_of_a_conversation_ends_with_its_facts(client, model):
+    session_id = client.post("/api/v1/sessions").json()["session_id"]
+    client.post(f"/api/v1/sessions/{session_id}/estimate", data={"transcript": "Una web de reservas."})
+
+    alone = client.get(CONTEXT).json()["system_prompt"]
+    within = client.get(CONTEXT, params={"session_id": session_id}).json()["system_prompt"]
+
+    assert within.startswith(alone) and "Team: 3 people" in within[len(alone):]
+    assert client.get(CONTEXT, params={"session_id": "nope"}).status_code == 404

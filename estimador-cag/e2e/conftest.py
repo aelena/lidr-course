@@ -19,19 +19,23 @@ import uvicorn
 from playwright.sync_api import expect
 
 # Importing the unit tests' conftest fixes the settings (no real key, no Redis) before the app loads.
-from tests.conftest import BODY, DRAFT_JSON
+import tests.conftest  # noqa: F401
 
 os.environ.update(DAILY_BUDGET_USD="", COST_ALERT_USD="", LOG_LEVEL="WARNING")
 
 from app.main import app  # noqa: E402
 from app.services import budget, llm_service  # noqa: E402
 from app.services.llm_service import Completion  # noqa: E402
+from app.sessions import ProjectUpdate  # noqa: E402
+from e2e import doubles  # noqa: E402
+from e2e.page import SUBMIT  # noqa: E402
 
 # A cold Streamlit, or a recording slowed down on purpose, needs more than the default 5 s.
 expect.set_options(timeout=15_000)
 
 PROJECT = Path(__file__).parent.parent
-SHOTS = PROJECT / "e2e-results" / "capturas"
+RESULTS = PROJECT / "e2e-results"
+SHOTS = RESULTS / "capturas"
 PIECE = 24  # characters per streamed delta
 # Seconds between deltas. E2E_PAUSE slows the writing down for a recording worth watching.
 PAUSE = float(os.getenv("E2E_PAUSE", "0.03"))
@@ -57,15 +61,18 @@ def _wait_for(url: str, seconds: float = 60) -> None:
 
 @pytest.fixture(scope="session")
 def model():
-    """The model behind the API: writes an estimation piece by piece and keeps the prompts it got."""
+    """The model behind the API: writes piece by piece and keeps the prompts of the estimations."""
     calls = []
 
-    def fake_stream(model, system, messages, *, max_tokens, response_format=None):
-        calls.append({"system": system, "user": messages[0]["content"]})
-        for start in range(0, len(DRAFT_JSON), PIECE):
+    def fake_stream(model, system, messages, *, max_tokens, response_format=None, temperature=None):
+        if response_format is ProjectUpdate:
+            return Completion(doubles.facts(messages[-1]["content"]), "stop", 310, 20)
+        calls.append({"system": system, "user": messages[-1]["content"]})
+        answer = doubles.estimate(system, messages)
+        for start in range(0, len(answer), PIECE):
             time.sleep(PAUSE)
-            yield DRAFT_JSON[start : start + PIECE]
-        return Completion(DRAFT_JSON, "stop", 1390, 163)
+            yield answer[start : start + PIECE]
+        return Completion(answer, "stop", 1390, 163)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(llm_service.llm_wrapper, "stream", fake_stream)
@@ -124,7 +131,7 @@ def form(page, form_url, model):
     model.clear()
     budget.get_spend_store.cache_clear()
     page.goto(form_url)
-    page.get_by_role("button", name="Generar estimación").wait_for()
+    page.get_by_role("button", name=SUBMIT).wait_for()
     return page
 
 
@@ -142,5 +149,8 @@ def shot(page):
 
 
 @pytest.fixture
-def body() -> dict:
-    return dict(BODY)
+def cdp(page):
+    """A line to the Chromium of the page, in the DevTools Protocol."""
+    session = page.context.new_cdp_session(page)
+    yield session
+    session.detach()

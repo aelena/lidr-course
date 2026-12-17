@@ -31,6 +31,7 @@ from app.services.llm_service import (
     generate_estimation,
     stream_estimation,
 )
+from app.sessions import sessions
 
 log = structlog.get_logger()
 
@@ -67,8 +68,12 @@ def read_prompt_context(
     detail_level: DetailLevel = DetailLevel.MEDIUM,
     output_format: OutputFormat = OutputFormat.PHASES_TABLE,
     prompt_version: PromptVersion = DEFAULT_PROMPT,
+    session_id: str | None = None,
 ) -> PromptContext:
     """Show the system message a request with these choices sends, and its examples.
+
+    With `session_id`, that of the next message of the conversation: it ends with
+    the facts of the project known so far.
 
     Read-only: it lets a client display the prompt without importing the service.
     The system message never holds the description, so none is needed here.
@@ -80,7 +85,8 @@ def read_prompt_context(
         detail_level=detail_level,
         output_format=output_format,
     )
-    system_prompt, _ = render_estimation_prompt(choices, prompt_version)
+    session = sessions.get(session_id) if session_id else None
+    system_prompt, _ = render_estimation_prompt(choices, prompt_version, session)
     return PromptContext(
         provider=settings.llm_provider,
         model=settings.llm_model,

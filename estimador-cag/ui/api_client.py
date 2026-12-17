@@ -7,7 +7,7 @@ from `app`.
 """
 
 import json
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from typing import Any
 
 import httpx
@@ -17,10 +17,10 @@ DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 
 CONTEXT_PATH = "/api/v1/context"
 USAGE_PATH = "/api/v1/usage"
-STREAM_PATH = "/api/v1/estimate/stream"
+SESSIONS_PATH = "/api/v1/sessions"
 
-# The contract of a request, as the API defines it (`app/schemas/estimation.py`):
-# the values travel in the JSON; the labels are what the form shows.
+# The contract of a message, as the API defines it (`app/schemas/estimation.py`):
+# the values travel in the form data; the labels are what the page shows.
 PROJECT_TYPES = {
     "web_saas": "Producto web (SaaS)",
     "mobile_app": "App móvil",
@@ -33,30 +33,23 @@ OUTPUT_FORMATS = {
     "line_items": "Lista de partidas",
     "narrative": "Texto narrativo",
 }
-DESCRIPTION_LENGTH = (20, 2000)
+TRANSCRIPT_LENGTH = (3, 20_000)
+ATTACHMENT_TYPES = ["pdf", "docx"]
+ATTACHMENT_MB = 10  # the default of MAX_ATTACHMENT_MB; the API has the last word
 
-EstimationRequest = dict[str, str]
-
-
-def estimation_request(
-    description: str, project_type: str, detail_level: str, output_format: str
-) -> EstimationRequest:
-    """The body of a request, from what the form holds."""
-    return {
-        "description": description.strip(),
-        "project_type": project_type,
-        "detail_level": detail_level,
-        "output_format": output_format,
-    }
-
-
-def choices_of(request: EstimationRequest) -> dict[str, str]:
-    """The three choices of a request: all that the system message depends on."""
-    return {key: value for key, value in request.items() if key != "description"}
+# A file to attach: its name and its content.
+Attachment = tuple[str, bytes]
 
 
 class ApiError(Exception):
-    """The API could not be reached or reported a problem; the message is for the user."""
+    """The API could not be reached or reported a problem; the message is for the user.
+
+    `status` is that of the problem; None when there was no answer.
+    """
+
+    def __init__(self, message: str, status: int | None = None) -> None:
+        super().__init__(message)
+        self.status = status
 
 
 def http_client(base_url: str = DEFAULT_BASE_URL) -> httpx.Client:
@@ -88,12 +81,12 @@ def _raise_for_problem(response: httpx.Response) -> None:
         problem = json.loads(response.read())
     except ValueError:
         problem = {"title": f"HTTP {response.status_code}"}
-    raise ApiError(describe_problem(problem))
+    raise ApiError(describe_problem(problem), response.status_code)
 
 
-def _get(client: httpx.Client, path: str, **params: str) -> dict[str, Any]:
+def _call(client: httpx.Client, method: str, path: str, **params: str) -> dict[str, Any]:
     try:
-        response = client.get(path, params=params)
+        response = client.request(method, path, params=params)
     except httpx.HTTPError as error:
         raise _unreachable(client, error) from error
     _raise_for_problem(response)
@@ -103,14 +96,25 @@ def _get(client: httpx.Client, path: str, **params: str) -> dict[str, Any]:
 def fetch_context(client: httpx.Client, **choices: str) -> dict[str, Any]:
     """The system message, its examples and the model of a request with these choices.
 
-    Without choices, those of the API's default request. `prompt_version` is one more.
+    Without choices, those of the API's default request. `prompt_version` is one more,
+    and `session_id` makes it the system message of the next turn of a conversation.
     """
-    return _get(client, CONTEXT_PATH, **choices)
+    return _call(client, "GET", CONTEXT_PATH, **choices)
 
 
 def fetch_usage(client: httpx.Client) -> dict[str, Any]:
     """What the API has spent today (UTC) and its daily budget, if it has one."""
-    return _get(client, USAGE_PATH)
+    return _call(client, "GET", USAGE_PATH)
+
+
+def create_session(client: httpx.Client) -> str:
+    """Start a conversation and return its identifier."""
+    return _call(client, "POST", SESSIONS_PATH)["session_id"]
+
+
+def fetch_session(client: httpx.Client, session_id: str) -> dict[str, Any]:
+    """What the API remembers of a conversation. A 404 `ApiError` if it no longer does."""
+    return _call(client, "GET", f"{SESSIONS_PATH}/{session_id}")
 
 
 def _sse_events(lines: Iterator[str]) -> Iterator[tuple[str, Any]]:
@@ -127,21 +131,28 @@ def _sse_events(lines: Iterator[str]) -> Iterator[tuple[str, Any]]:
 
 
 class EstimationStream:
-    """The text of an estimation as the API streams it.
+    """The estimation of one message of a conversation, as the API streams it.
 
     `on_progress` gets how far the model is (`attempt`, `phases`) until the text
-    arrives. Once iterated to the end, `result` holds the estimation as data and
-    the metrics of the call. Nothing is sent until iteration starts.
+    arrives. Once iterated to the end, `result` holds the estimation as data, the
+    metrics of the call and the conversation after it. Nothing is sent until
+    iteration starts.
     """
 
     def __init__(
         self,
         client: httpx.Client,
-        request: EstimationRequest,
-        prompt_version: str | None = None,
+        session_id: str,
+        transcript: str,
+        files: Sequence[Attachment] = (),
         on_progress: Callable[[dict[str, int]], None] = lambda progress: None,
+        prompt_version: str | None = None,
+        **choices: str,
     ) -> None:
-        self._client, self._body, self._on_progress = client, request, on_progress
+        self._client, self._on_progress = client, on_progress
+        self._path = f"{SESSIONS_PATH}/{session_id}/estimate/stream"
+        self._data = {"transcript": transcript, **choices}
+        self._files = [("attachments", file) for file in files]
         # None leaves the choice to the API: its default version.
         self._params = {"prompt_version": prompt_version} if prompt_version else {}
         self.result: dict[str, Any] | None = None
@@ -150,8 +161,9 @@ class EstimationStream:
         try:
             with self._client.stream(
                 "POST",
-                STREAM_PATH,
-                json=self._body,
+                self._path,
+                data=self._data,
+                files=self._files or None,
                 params=self._params,
                 headers={"Accept": "text/event-stream"},
             ) as response:
@@ -164,7 +176,7 @@ class EstimationStream:
                     elif event == "done":
                         self.result = data
                     elif event == "error":
-                        raise ApiError(describe_problem(data))
+                        raise ApiError(describe_problem(data), data.get("status"))
         except httpx.HTTPError as error:
             raise _unreachable(self._client, error) from error
         if self.result is None:
