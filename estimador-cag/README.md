@@ -48,12 +48,15 @@ flowchart TB
     subgraph FASE2["FASE 2 · Inferencia — dinámico, una vez por petición"]
         direction LR
         U["<b>⑤ Petición del usuario</b><br/><i>app/schemas/estimation.py</i><br/>EstimationRequest<br/>description<br/><i>+ project_type, detail_level,<br/>output_format</i>"]
-        M["<b>⑥ llm_wrapper.stream()</b><br/><i>app/services/llm_wrapper.py</i><br/>messages = [<br/>role: system → content: ⟨ cache ⟩<br/>role: user → content: ⟨ user.j2 ⟩<br/>]"]
+        M["<b>⑥ llm_wrapper.stream()</b><br/><i>app/services/llm_wrapper.py</i><br/>messages = [<br/>role: system → ⟨ cache ⟩ + hechos<br/>…turnos anteriores…<br/>role: user → ⟨ user.j2 ⟩ + documentos<br/>]"]
         L["<b>⑦ Llamada al modelo</b><br/><i>LiteLLM → proveedor</i><br/>LLM_MODEL y, si falla,<br/>LLM_FALLBACK_MODEL<br/><i>solo si la pregunta<br/>no está en Redis</i>"]
         R["<b>⑧ Respuesta</b><br/>JSON validado → EstimationResponse<br/><i>estimation · text · métricas</i>"]
+        K["<b>⑨ Session</b> · solo en una conversación<br/><i>app/sessions.py</i><br/>historial · hechos del proyecto · documentos"]
         U --> M
         M --> L
         L --> R
+        R -- "el turno y los hechos<br/>que ha cambiado" --> K
+        K -. "en el turno siguiente" .-> M
     end
     C -. "reutilizado en cada llamada" .-> M
     U -. "las tres opciones eligen<br/>los bloques de ④" .-> A
@@ -68,32 +71,37 @@ flowchart TB
     class E ejemplos
     class A assembler
     class C,M cache
+    classDef sesion stroke:#84cc16,stroke-width:3px
     class U peticion
     class L,R respuesta
+    class K sesion
 ```
 
-El mensaje de sistema no contiene la descripción del proyecto: solo cambia con `project_type`, `detail_level` y `output_format`, así que hay 36 variantes y cada una se repite en todas las peticiones con las mismas opciones.
+El mensaje de sistema no contiene la descripción del proyecto: solo cambia con `project_type`, `detail_level` y `output_format`, así que hay 36 variantes por versión y cada una se repite en todas las peticiones con las mismas opciones. En una conversación se le añaden al final las reglas de la conversación y los hechos del proyecto: lo anterior sigue siendo el mismo prefijo.
 
 Que el proveedor cobre menos por ese prefijo depende de su tamaño: OpenAI cachea la entrada a partir de 1024 tokens, y el mensaje de sistema de `v1` ronda los 2300. Con Anthropic habría que marcar además el bloque con `cache_control`, cosa que el servicio no hace.
 
 ### Cómo viaja una petición
 
-Ciclo de vida de `POST /api/v1/estimate`:
+Ciclo de vida de `POST /api/v1/estimate` y, por el camino de la izquierda, de un turno de conversación:
 
 ```mermaid
 flowchart TB
-    CLIENT["<b>CLIENT</b> · formulario, curl, Swagger<br/>POST /api/v1/estimate<br/>{ description, project_type, detail_level, output_format }"]
+    CLIENT["<b>CLIENT</b> · formulario, curl, Swagger<br/>POST /api/v1/estimate · JSON<br/>{ description, project_type, detail_level, output_format }<br/>POST /api/v1/sessions/{id}/estimate · multipart<br/>transcript, attachments y las mismas opciones"]
 
     subgraph API["API LAYER"]
         direction LR
+        SESSIONS["<i>app/routers/sessions.py</i><br/><b>create_session() · un turno</b><br/><i>formulario multipart · 404 si la sesión ha caducado</i>"]
         ROUTER["<i>app/routers/estimations.py</i><br/><b>create_estimation(request)</b><br/><i>valida el contrato · llama al servicio · build de la respuesta</i>"]
         SCHEMAS["<i>app/schemas/estimation.py</i><br/>EstimationRequest · 3 enums<br/>EstimationResponse<br/><i>app/schemas/result.py</i><br/>Estimation · tarifas"]
     end
 
     subgraph SERVICE["SERVICE LAYER"]
         direction LR
+        TURN["<i>app/services/conversation.py</i><br/><b>estimate_turn() · stream_turn() · learn()</b><br/><i>reúne lo recordado · estima · apunta los hechos</i>"]
+        FILES["<i>app/attachments.py</i><br/><b>read_attachment()</b><br/><i>PDF y Word → texto, o subida al proveedor</i>"]
         LLM["<i>app/services/llm_service.py</i><br/><b>generate_estimation() · stream_estimation()</b><br/><i>prompt · cache · llamada · validación y correcciones · métricas</i>"]
-        WRAPPER["<i>app/services/llm_wrapper.py</i><br/><b>stream()</b><br/><i>única puerta a los modelos: salida JSON · reintentos · timeout · modelo de respaldo · log llm_call</i>"]
+        WRAPPER["<i>app/services/llm_wrapper.py</i><br/><b>stream() · complete() · upload_file()</b><br/><i>única puerta a los modelos: salida JSON · reintentos · timeout · modelo de respaldo · log llm_call</i>"]
         BUDGET["<i>app/services/budget.py</i><br/><b>check_budget() · record_spend()</b><br/><i>gasto del día y presupuesto diario</i>"]
         GUARDS["<i>app/guardrails/</i><br/><b>screen() · moderate() · review()</b><br/><i>lo que entra y lo que sale</i>"]
         RENDER["<i>app/render.py</i><br/><b>render(estimation, request)</b><br/><i>datos → Markdown en el formato pedido</i>"]
@@ -101,13 +109,23 @@ flowchart TB
 
     subgraph PROMPTS["PROMPTS"]
         LOADER["<i>app/prompts/loader.py</i><br/><b>render_estimation_prompt(request, version)</b><br/><i>→ (system, user) · log prompt_rendered</i>"]
-        TEMPLATES["<i>app/prompts/estimation/v1/</i><br/>system.j2 ← examples.j2 ← examples.json<br/>user.j2"]
+        TEMPLATES["<i>app/prompts/estimation/v1/</i><br/>system.j2 ← examples.j2 ← examples.json<br/>system.j2 ← conversation.j2<br/>user.j2<br/><i>app/prompts/project_facts/v1/</i>"]
     end
 
+    MEMORY[("<b>SESSION</b> · en el proceso<br/><i>app/sessions.py</i><br/>historial · project_metadata · documentos<br/><i>caduca con SESSION_TTL_SECONDS</i>")]
     EXTERNAL["<b>EXTERNAL · LiteLLM → OpenAI / Anthropic / …</b><br/>LLM_MODEL<br/>LLM_FALLBACK_MODEL si el principal falla<br/><i>coste · latencia</i>"]
     REDIS[("<b>REDIS</b> · opcional<br/><i>app/services/cache.py · semantic_cache.py</i><br/>estimation:⟨hash⟩ → respuesta<br/>semantic:⟨hash⟩ → vectores y respuestas<br/>spend:⟨día⟩ → gasto")]
 
+    CLIENT --> SESSIONS
     CLIENT --> ROUTER
+    SESSIONS -. valida con .- SCHEMAS
+    SESSIONS --> TURN
+    TURN --> FILES
+    TURN --> GUARDS
+    TURN <--> MEMORY
+    TURN -- "system + historial + mensaje" --> LLM
+    TURN -- "¿qué hechos han cambiado?" --> WRAPPER
+    TURN --> LOADER
     ROUTER -. valida con .- SCHEMAS
     ROUTER --> LLM
     LLM -- "① renderiza" --> LOADER
@@ -125,11 +143,11 @@ flowchart TB
     classDef context stroke:#10b981,stroke-width:3px
     classDef external stroke:#ef4444,stroke-width:3px
     classDef store stroke:#22d3ee,stroke-width:3px
-    class ROUTER,SCHEMAS api
-    class LLM,WRAPPER,BUDGET,GUARDS,RENDER service
+    class ROUTER,SESSIONS,SCHEMAS api
+    class TURN,FILES,LLM,WRAPPER,BUDGET,GUARDS,RENDER service
     class LOADER,TEMPLATES context
     class EXTERNAL external
-    class REDIS store
+    class REDIS,MEMORY store
 ```
 
 Un turno de una [conversación](#conversaciones) recorre ese mismo camino, con dos paradas más: antes, se leen los adjuntos y se reúne lo que la sesión recuerda; después, se apuntan los hechos que han cambiado.
@@ -656,7 +674,7 @@ Viven en `app/guardrails/` y vigilan los dos extremos de la llamada. Cada uno ti
 
 ```mermaid
 flowchart LR
-    Q["Petición"] --> I{"¿da órdenes<br/>al modelo?"}
+    Q["Petición<br/><i>mensaje y texto de los adjuntos</i>"] --> I{"¿da órdenes<br/>al modelo?"}
     I -- "sí" --> X["400"]
     I -- "no" --> P["Datos personales<br/>→ [email], [phone]…"]
     P --> C[("cache")]
@@ -696,7 +714,9 @@ Lo que el wrapper hace con cada llamada:
 flowchart LR
     S["llm_service<br/><i>prompt + conversación</i>"] --> P["<b>LLM_MODEL</b><br/>hasta LLM_RETRIES reintentos<br/>LLM_TIMEOUT_SECONDS por intento"]
     P -- "responde" --> OK["Completion<br/><i>texto · finish_reason · tokens · modelo que respondió</i>"]
-    P -- "sigue fallando" --> F["<b>LLM_FALLBACK_MODEL</b><br/>mismos reintentos y timeout"]
+    P -- "sigue fallando" --> A{"¿viajan archivos<br/>subidos y el respaldo es<br/>de otro proveedor?"}
+    A -- "sí: allí no existen" --> E
+    A -- "no" --> F["<b>LLM_FALLBACK_MODEL</b><br/>mismos reintentos y timeout"]
     F -- "responde" --> OK
     F -- "falla también" --> E["502 · llm-provider-error"]
     OK --> T["log <b>llm_call</b><br/><i>modelo · tokens · coste · latencia · fallback</i>"]
@@ -752,9 +772,11 @@ La cache exacta falla en cuanto cambia una coma. La semántica reconoce la misma
 flowchart LR
     D["Descripción"] --> X{"¿coincidencia<br/>exacta?"}
     X -- "sí" --> H["Respuesta guardada<br/><i>0 USD · milisegundos</i>"]
-    X -- "no" --> E["<b>① Embedding</b><br/>la más parecida de las<br/>ya contestadas"]
+    X -- "no" --> B{"¿hay algo antes?<br/><i>turnos, hechos<br/>o documentos</i>"}
+    B -- "sí" --> M
+    B -- "no" --> E["<b>① Embedding</b><br/>la más parecida de las<br/>ya contestadas"]
     E --> U{"¿similitud<br/>≥ 0,80?"}
-    U -- "no" --> M["Modelo<br/><i>estima y se guarda en las dos</i>"]
+    U -- "no" --> M["Modelo<br/><i>estima y se guarda en la exacta;<br/>si no había nada antes,<br/>también en la semántica</i>"]
     U -- "sí" --> J["<b>② Comprobación</b><br/>«¿qué pide una<br/>que no pida la otra?»"]
     J -- "algo" --> M
     J -- "nada" --> S["Respuesta guardada<br/><i>una décima parte del coste</i>"]
@@ -811,9 +833,10 @@ app/prompts/
 ```mermaid
 flowchart LR
     R["<b>EstimationRequest</b><br/>description<br/>project_type<br/>detail_level<br/>output_format"] --> L["<b>render_estimation_prompt</b><br/><i>app/prompts/loader.py</i><br/>Jinja2 · StrictUndefined"]
-    V["<b>estimation/v1/</b><br/>system.j2 ← examples.j2<br/>user.j2<br/>examples.json"] --> L
-    L --> S["<b>system</b><br/><i>depende solo de las tres elecciones:<br/>se repite de llamada en llamada</i>"]
-    L --> U["<b>user</b><br/><i>la descripción, dentro de<br/>&lt;project_description&gt;</i>"]
+    V["<b>estimation/v1/</b><br/>system.j2 ← examples.j2<br/>system.j2 ← conversation.j2<br/>user.j2<br/>examples.json"] --> L
+    C["<b>Session</b> · opcional<br/><i>hechos y documentos</i>"] -.-> L
+    L --> S["<b>system</b><br/><i>depende solo de las tres elecciones:<br/>se repite de llamada en llamada<br/>en una conversación, los hechos al final</i>"]
+    L --> U["<b>user</b><br/><i>la descripción, dentro de<br/>&lt;project_description&gt;,<br/>y los documentos</i>"]
     L -.-> G["log <b>prompt_rendered</b><br/><i>versión · huella de cada mensaje</i>"]
 ```
 
@@ -1013,11 +1036,13 @@ uv run pytest e2e --video on --output e2e-results/video   # graba un vídeo por 
 
 ```mermaid
 flowchart LR
-    P["<b>pytest + Playwright</b><br/><i>e2e/</i>"] -- "CDP" --> C["Chromium"]
+    P["<b>pytest</b><br/><i>e2e/</i>"] -- "Playwright<br/><i>como un usuario</i>" --> C["Chromium"]
+    P -- "CDP · e2e/cdp.py<br/><i>tráfico, consola, móvil, red lenta</i>" --> C
+    C -- "fotogramas" --> V["ffmpeg → mp4 y GIF"]
     C -- "HTTP · WebSocket" --> S["<b>Formulario</b><br/>Streamlit, en su propio proceso"]
     S -- "HTTP · SSE" --> A["<b>API</b><br/>uvicorn, en un hilo del proceso de pytest"]
-    A --> M["<b>Modelo simulado</b><br/><i>escribe la respuesta a trozos<br/>y guarda los prompts que recibe</i>"]
-    P -. "sustituye llm_wrapper.stream" .-> M
+    A --> M["<b>Modelo simulado</b><br/><i>e2e/doubles.py<br/>responde según lo que recibe<br/>y guarda los prompts</i>"]
+    P -. "sustituye al de llm_wrapper" .-> M
 ```
 
 La API corre en un hilo del propio proceso de tests, y por eso el modelo se puede sustituir por un doble, igual que en los tests unitarios: no hace falta API key ni se gastan tokens. El formulario corre como en producción, en su propio proceso, y solo conoce la API por su dirección. Cada test parte de la página recién cargada y sin gasto acumulado.
