@@ -19,7 +19,7 @@ import uvicorn
 from playwright.sync_api import expect
 
 # Importing the unit tests' conftest fixes the settings (no real key, no Redis) before the app loads.
-from tests.conftest import ANSWER, BODY
+from tests.conftest import BODY, DRAFT_JSON
 
 os.environ.update(DAILY_BUDGET_USD="", COST_ALERT_USD="", LOG_LEVEL="WARNING")
 
@@ -57,15 +57,15 @@ def _wait_for(url: str, seconds: float = 60) -> None:
 
 @pytest.fixture(scope="session")
 def model():
-    """The model behind the API: writes ANSWER piece by piece and keeps the prompts it got."""
+    """The model behind the API: writes an estimation piece by piece and keeps the prompts it got."""
     calls = []
 
-    def fake_stream(model, system, messages, *, max_tokens, reasoning_effort=None):
+    def fake_stream(model, system, messages, *, max_tokens, response_format=None):
         calls.append({"system": system, "user": messages[0]["content"]})
-        for start in range(0, len(ANSWER), PIECE):
+        for start in range(0, len(DRAFT_JSON), PIECE):
             time.sleep(PAUSE)
-            yield ANSWER[start : start + PIECE]
-        return Completion(ANSWER, "stop", 1390, 163)
+            yield DRAFT_JSON[start : start + PIECE]
+        return Completion(DRAFT_JSON, "stop", 1390, 163)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(llm_service.llm_wrapper, "stream", fake_stream)

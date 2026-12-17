@@ -5,7 +5,7 @@ A prompt lives on disk as `app/prompts/<use case>/<version>/`:
     system.j2      what the model is told before the request
     user.j2        the block that wraps what the user sent
     examples.j2    the few-shot examples, included by system.j2
-    examples.json  the data of those examples (optional)
+    examples.json  the data of those examples, as `Example` (optional)
 
 A version is a folder and is never edited once it is in use: a change to the
 prompt is a new folder. Each version is loaded from its own folder, so its
@@ -13,7 +13,6 @@ templates include each other by bare name and copying `v1/` to `v2/` needs no
 path edited.
 """
 
-import json
 from functools import lru_cache
 from hashlib import sha256
 from pathlib import Path
@@ -21,7 +20,10 @@ from typing import Any
 
 import structlog
 from jinja2 import Environment, FileSystemLoader, StrictUndefined
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
+
+from app.render import thousands
+from app.schemas.result import LIMITS, PROFILES, RATES, Example
 
 log = structlog.get_logger()
 
@@ -29,6 +31,7 @@ PROMPTS_DIR = Path(__file__).parent
 ESTIMATION = "estimation"
 DEFAULT_VERSION = "v1"
 ROLES = ("system", "user")
+_EXAMPLES = TypeAdapter(list[Example])
 
 
 class UnknownPromptVersionError(LookupError):
@@ -46,26 +49,14 @@ def prompt_versions(use_case: str = ESTIMATION) -> list[str]:
     return sorted(template.parent.name for template in folders)
 
 
-def thousands(number: int) -> str:
-    """Spanish style: 10.925."""
-    return f"{number:,}".replace(",", ".")
+def load_examples(use_case: str = ESTIMATION, version: str = DEFAULT_VERSION) -> list[Example]:
+    """The few-shot examples of a version; none when it has no examples.json.
 
-
-def _priced(example: dict[str, Any]) -> dict[str, Any]:
-    """An example with the cost of each task and its totals worked out."""
-    tasks = [{**task, "cost": task["hours"] * task["rate"]} for task in example["tasks"]]
-    return {
-        **example,
-        "tasks": tasks,
-        "total_hours": sum(task["hours"] for task in tasks),
-        "total_cost": sum(task["cost"] for task in tasks),
-    }
-
-
-def load_examples(use_case: str = ESTIMATION, version: str = DEFAULT_VERSION) -> list[dict[str, Any]]:
-    """The few-shot examples of a version, priced; none when it has no examples.json."""
+    They are read with the schema the model has to fill, so an example can
+    never teach a shape that would be rejected in an answer.
+    """
     path = PROMPTS_DIR / use_case / version / "examples.json"
-    return [_priced(e) for e in json.loads(path.read_text(encoding="utf-8"))] if path.is_file() else []
+    return _EXAMPLES.validate_json(path.read_bytes()) if path.is_file() else []
 
 
 @lru_cache
@@ -82,7 +73,12 @@ def _environment(use_case: str, version: str) -> Environment:
         autoescape=False,  # prompts are plain text, not HTML
     )
     environment.filters["thousands"] = thousands
-    environment.globals["examples"] = load_examples(use_case, version)
+    environment.globals |= {
+        "examples": load_examples(use_case, version),
+        "rates": RATES,
+        "profiles": PROFILES,
+        "limits": LIMITS,
+    }
     return environment
 
 

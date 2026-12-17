@@ -1,6 +1,5 @@
 """The daily spend and its two thresholds; the provider is a double, no LLM is called."""
 
-import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
@@ -11,7 +10,6 @@ from redis import ConnectionError as RedisConnectionError
 from app.schemas.estimation import EstimationRequest
 from app.services import budget, costs, llm_service
 from app.services.budget import BudgetExceededError, InMemorySpendStore, RedisSpendStore
-from app.services.llm_service import Completion
 from tests.conftest import ANSWER as BASIC
 from tests.conftest import BODY
 
@@ -42,26 +40,13 @@ def warnings(monkeypatch) -> list[tuple[str, dict]]:
 
 
 @pytest.fixture
-def provider_calls(monkeypatch) -> list[str]:
-    """Answer every provider call, complete or streamed, and record its model."""
-    calls = []
-
-    async def fake_complete(model, system, messages, *, max_tokens, reasoning_effort=None):
-        calls.append(model)
-        return Completion(BASIC, "stop", 800, 90)
-
-    def fake_stream(model, system, messages, *, max_tokens, reasoning_effort=None):
-        calls.append(model)
-        yield BASIC
-        return Completion(BASIC, "stop", 800, 90)
-
-    monkeypatch.setattr(llm_service.llm_wrapper, "complete", fake_complete)
-    monkeypatch.setattr(llm_service.llm_wrapper, "stream", fake_stream)
-    return calls
+def provider_calls(model) -> list[dict]:
+    """The calls that reach the provider."""
+    return model.calls
 
 
 def _generate() -> dict:
-    return asyncio.run(llm_service.generate_estimation(REQUEST))
+    return llm_service.generate_estimation(REQUEST)
 
 
 def _stream() -> dict:

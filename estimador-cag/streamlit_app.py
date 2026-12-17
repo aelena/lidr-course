@@ -1,9 +1,9 @@
 """Form interface for the estimator.
 
 Describe a project, choose its type, the level of detail and the layout, and
-watch the estimation arrive token by token. The form produces a typed request:
-the user never writes the prompt. The interface is an HTTP client of the API: it holds no API key and
-never calls the LLM itself. Start the API first, then run this from the
+watch how far the model is until the estimation arrives. The form produces a
+typed request: the user never writes the prompt. The interface is an HTTP client
+of the API: it holds no API key and never calls the LLM itself. Start the API first, then run this from the
 project folder:
 
     uv run uvicorn app.main:app
@@ -49,6 +49,14 @@ def usd(amount: float, decimals: int = 4) -> str:
     return f"{amount:.{decimals}f} USD".replace(".", ",")
 
 
+def progress_note(progress: dict[str, int]) -> str:
+    """What the page says while the model writes: {"attempt": 1, "phases": 3}."""
+    phases = progress["phases"]
+    written = f"{phases} {'fase escrita' if phases == 1 else 'fases escritas'}"
+    correcting = f"Corrigiendo la estimación (intento {progress['attempt']})"
+    return f"{correcting if progress['attempt'] > 1 else 'Escribiendo la estimación'}: {written}…"
+
+
 def show_metrics(panel: DeltaGenerator, context: dict[str, Any], call: dict[str, Any] | None) -> None:
     """Fill the metrics panel with the last call, or with what the next one will use."""
     with panel.container():
@@ -70,8 +78,8 @@ def show_metrics(panel: DeltaGenerator, context: dict[str, Any], call: dict[str,
         # Outside the columns: half the sidebar is too narrow for the figure.
         cost = call.get("cost_usd")
         st.metric("Coste", "sin precio" if cost is None else usd(cost, 5))
-        if call["finish_reason"] not in ("stop", "end_turn"):
-            st.warning(f"Respuesta incompleta: el modelo paró por `{call['finish_reason']}`.")
+        if call["attempts"] > 1:
+            st.caption(f"El modelo necesitó {call['attempts']} intentos; las cifras los suman todos.")
 
 
 def show_usage(panel: DeltaGenerator, usage: dict[str, Any]) -> None:
@@ -194,9 +202,12 @@ with st.form("estimation_form"):
 if submitted:
     request = api_client.estimation_request(description, project_type, detail_level, output_format)
     choices = {**api_client.choices_of(request), "prompt_version": prompt_version}
-    stream = EstimationStream(client, request, prompt_version)
+    status = st.empty()
+    stream = EstimationStream(
+        client, request, prompt_version, lambda progress: status.caption(progress_note(progress))
+    )
     try:
-        # Writes each fragment as the API sends it; the request starts here.
+        # Writes the text as the API sends it; the request starts here.
         text = st.write_stream(stream)
     except ApiError as error:
         # A failed request replaces nothing: the last estimation is not kept on screen either.
@@ -206,6 +217,7 @@ if submitted:
         st.session_state.estimation = {"request": request, "choices": choices, "text": text.strip()}
         st.session_state.last_call = stream.result
         show_metrics(metrics_panel, context, stream.result)
+    status.empty()
     # The spend has changed if the model was called, and the prompt if the choices did.
     try:
         show_usage(usage_panel, api_client.fetch_usage(client))

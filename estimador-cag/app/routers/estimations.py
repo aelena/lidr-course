@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from dataclasses import asdict
 from enum import StrEnum
 
 import structlog
@@ -25,7 +26,12 @@ from app.schemas.estimation import (
 )
 from app.services import budget
 from app.services.budget import BudgetExceededError
-from app.services.llm_service import LLMServiceError, generate_estimation, stream_estimation
+from app.services.llm_service import (
+    LLMServiceError,
+    Progress,
+    generate_estimation,
+    stream_estimation,
+)
 
 log = structlog.get_logger()
 
@@ -63,7 +69,7 @@ def read_prompt_context(
         prompt_versions=list(PromptVersion),
         system_prompt=system_prompt,
         examples=[
-            {**example, "total_cost_eur": example["total_cost"]}
+            {"description": example.description, **example.estimation.model_dump()}
             for example in load_examples(version=prompt_version)
         ],
     )
@@ -79,16 +85,17 @@ def read_usage() -> Usage:
 
 
 @router.post("/estimate", response_model=EstimationResponse)
-async def create_estimation(
+def create_estimation(
     request: EstimationRequest, prompt_version: PromptVersion = DEFAULT_PROMPT
 ) -> EstimationResponse:
     """Estimate the project a request describes.
 
-    The prompt is rendered from the fields of the request and sent as two
-    messages, system and user. `prompt_version` picks the templates. Neither a provider failure nor a spent budget
-    is caught here: they become 502 and 429 problem responses.
+    `estimation` is the estimation as data; `text`, the same in Markdown and in
+    the requested layout. `prompt_version` picks the templates of the prompt.
+    Neither a provider failure nor a spent budget is caught here: they become
+    502 and 429 problem responses.
     """
-    return EstimationResponse(**await generate_estimation(request, prompt_version))
+    return EstimationResponse(**generate_estimation(request, prompt_version))
 
 
 @router.post("/estimate/stream", response_class=EventSourceResponse)
@@ -101,7 +108,10 @@ def stream_estimation_events(
 
     The data of every event is JSON:
 
-    - `token`: a string with the next piece of the estimation.
+    - `progress`: `attempt` and `phases`, how many phases the model has written so
+      far. `attempt` goes up when an answer is rejected and the model corrects it.
+    - `token`: a string with the next piece of the estimation. Today there is one,
+      with the whole text: nothing is shown before it has been validated.
     - `done`: the fields of the `/estimate` response except `text`, plus
       `first_token_ms`. It is the last event of a successful stream.
     - `error`: a problem object (RFC 9457) when the provider fails or the daily
@@ -110,8 +120,12 @@ def stream_estimation_events(
     """
     stream = stream_estimation(request, prompt_version)
     try:
-        for delta in stream:
-            yield ServerSentEvent(event="token", data=delta)
+        for step in stream:
+            yield (
+                ServerSentEvent(event="progress", data=asdict(step))
+                if isinstance(step, Progress)
+                else ServerSentEvent(event="token", data=step)
+            )
     except LLMServiceError as exc:
         log.error("estimation_stream_error", error=str(exc))
         yield ServerSentEvent(event="error", data=llm_provider_problem(exc, http_request.url.path))
@@ -122,4 +136,4 @@ def stream_estimation_events(
         )
         return
 
-    yield ServerSentEvent(event="done", data=StreamSummary(**stream.result).model_dump())
+    yield ServerSentEvent(event="done", data=StreamSummary(**stream.result).model_dump(mode="json"))

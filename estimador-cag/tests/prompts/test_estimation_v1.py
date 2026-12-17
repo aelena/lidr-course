@@ -9,6 +9,7 @@ from jinja2 import UndefinedError
 from app.prompts import loader
 from app.prompts.loader import UnknownPromptVersionError, load_examples, render_estimation_prompt
 from app.schemas.estimation import DetailLevel, OutputFormat, ProjectType
+from app.schemas.result import RATES, Estimation
 
 from tests.conftest import BODY
 
@@ -73,8 +74,8 @@ def test_phases_table_is_named_when_requested_and_not_in_a_narrative(system):
 
 def test_only_a_detailed_estimation_lists_the_assumptions_per_phase(system):
     assert ASSUMPTIONS in system(detail_level="detailed")
-    assert "assumptions" not in system(detail_level="summary")
-    assert "assumptions" not in system(detail_level="medium")
+    assert ASSUMPTIONS not in system(detail_level="summary")
+    assert ASSUMPTIONS not in system(detail_level="medium")
 
 
 @pytest.mark.parametrize(
@@ -122,33 +123,34 @@ def test_the_system_message_includes_the_examples(system):
 
     assert 2 <= len(examples) <= 3
     assert system().count("<example number=") == len(examples)
-    assert all(example["description"] in system() for example in examples)
+    assert all(example.description in system() for example in examples)
 
 
-def test_the_examples_come_in_the_requested_layout(system):
-    table, items, narrative = (
-        block(system(output_format=layout), "examples")
-        for layout in ("phases_table", "line_items", "narrative")
-    )
+def test_the_examples_are_the_json_the_model_must_return(system):
+    """Read back with the schema of an answer: what the prompt teaches is what is accepted."""
+    written = re.findall(r"<estimation>\n(.*?)\n</estimation>", system(detail_level="detailed"), re.DOTALL)
 
-    assert "| Fase | Horas | Coste (EUR) |" in table and "1. Diseño UI/UX" not in table
-    assert "1. Diseño UI/UX: 40 horas · 1.800 EUR" in items and "|" not in items
-    assert "Diseño UI/UX, 40 horas (1.800 EUR);" in narrative
-    assert "|" not in narrative and not re.search(r"^\d+\. ", narrative, re.MULTILINE)
+    assert [Estimation.model_validate_json(text) for text in written] == [
+        example.estimation for example in load_examples("estimation", "v1")
+    ]
 
 
-def test_the_totals_of_an_example_are_worked_out_from_its_tasks(system):
-    inventory = load_examples("estimation", "v1")[0]
-
-    assert (inventory["total_hours"], inventory["total_cost"]) == (175, 8850)
-    assert "| **Total** | **175** | **8.850** |" in system(output_format="phases_table")
+def test_the_examples_show_no_cost_and_no_total(system):
+    assert not re.search(r"cost_eur|total_", block(system(), "examples"))
 
 
-def test_the_examples_are_priced_at_the_rates_the_prompt_gives(system):
-    rates = {int(rate) for rate in re.findall(r"(\d+) EUR/hour", block(system(), "rates"))}
-    used = {task["rate"] for example in load_examples("estimation", "v1") for task in example["tasks"]}
+@pytest.mark.parametrize("level", DetailLevel)
+def test_the_examples_go_as_deep_as_the_request(system, level):
+    examples = block(system(detail_level=level), "examples")
 
-    assert used <= rates == {40, 45, 55, 60}
+    assert ('"mitigation"' in examples) is (level == DetailLevel.DETAILED)
+    assert ('"assumptions":["' in examples) is (level == DetailLevel.DETAILED)
+
+
+def test_the_prompt_quotes_the_rates_the_service_charges(system):
+    quoted = re.findall(r'"(\w+)": (\d+) EUR/hour', block(system(), "rates"))
+
+    assert {profile: int(rate) for profile, rate in quoted} == RATES
 
 
 # --- the loader ------------------------------------------------------------------

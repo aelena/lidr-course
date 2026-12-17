@@ -1,131 +1,275 @@
 [
   {
-    "title": "Plataforma de Gestión de Inventario",
     "description": "El cliente necesita una plataforma web de gestión de inventario para sus tres almacenes. Quiere dar de alta productos, registrar entradas y salidas de stock, y que cada empleado acceda con permisos según su rol. La dirección pide un panel con métricas de rotación y alertas de stock bajo.",
-    "tasks": [
-      {
-        "name": "Diseño UI/UX",
-        "hours": 40,
-        "rate": 45
-      },
-      {
-        "name": "Backend API (CRUD inventario)",
-        "hours": 60,
-        "rate": 55
-      },
-      {
-        "name": "Autenticación y roles",
-        "hours": 20,
-        "rate": 55
-      },
-      {
-        "name": "Dashboard con métricas",
-        "hours": 30,
-        "rate": 55
-      },
-      {
-        "name": "Testing y QA",
-        "hours": 25,
-        "rate": 40
-      }
-    ],
-    "team": "2 desarrolladores full-stack + 1 diseñador UX (part-time)",
-    "duration": "6-8 semanas"
+    "estimation": {
+      "language": "es",
+      "title": "Plataforma de Gestión de Inventario",
+      "phases": [
+        {
+          "name": "Diseño UI/UX",
+          "covers": "Flujos de alta, entradas y salidas, y diseño del panel de dirección.",
+          "profile": "design",
+          "hours": 40,
+          "assumptions": [
+            "Se parte de la imagen corporativa que ya tiene el cliente."
+          ]
+        },
+        {
+          "name": "Backend API (CRUD inventario)",
+          "covers": "Productos, almacenes y movimientos de stock, con su historial.",
+          "profile": "development",
+          "hours": 60,
+          "assumptions": [
+            "Los tres almacenes comparten un único catálogo."
+          ]
+        },
+        {
+          "name": "Autenticación y roles",
+          "covers": "Acceso de los empleados y permisos por rol.",
+          "profile": "development",
+          "hours": 20,
+          "assumptions": [
+            "Los roles son fijos y no los edita el cliente."
+          ]
+        },
+        {
+          "name": "Dashboard con métricas",
+          "covers": "Rotación por producto y almacén, y alertas de stock bajo.",
+          "profile": "development",
+          "hours": 30,
+          "assumptions": [
+            "Las métricas se calculan con los datos de la propia plataforma."
+          ]
+        },
+        {
+          "name": "Testing y QA",
+          "covers": "Pruebas funcionales de los movimientos de stock y de los permisos.",
+          "profile": "qa",
+          "hours": 25,
+          "assumptions": [
+            "El cliente aporta usuarios para las pruebas de aceptación."
+          ]
+        }
+      ],
+      "team": "2 desarrolladores full-stack + 1 diseñador UX (part-time)",
+      "weeks_min": 6,
+      "weeks_max": 8,
+      "risks": [
+        {
+          "risk": "El catálogo actual tiene errores o duplicados.",
+          "mitigation": "Revisar una muestra antes de la carga inicial."
+        },
+        {
+          "risk": "Los empleados siguen apuntando los movimientos fuera de la plataforma.",
+          "mitigation": "Probarla primero en un solo almacén."
+        },
+        {
+          "risk": "Los umbrales de stock bajo generan demasiadas alertas.",
+          "mitigation": "Dejarlos configurables por producto."
+        }
+      ],
+      "caveat": "Las horas suponen que no hay que conectar la plataforma con otros sistemas del cliente.",
+      "confidence_pct": 80
+    }
   },
   {
-    "title": "App Móvil de Reserva de Citas",
     "description": "El cliente gestiona una red de clínicas dentales y quiere una app móvil para iOS y Android con la que los pacientes reserven, cambien y cancelen citas. Necesita recordatorios automáticos para reducir las ausencias, pago anticipado de la señal desde la app y un panel web para que recepción gestione la agenda de cada clínica.",
-    "tasks": [
-      {
-        "name": "Diseño UI/UX móvil",
-        "hours": 50,
-        "rate": 45
-      },
-      {
-        "name": "App móvil multiplataforma (iOS y Android)",
-        "hours": 120,
-        "rate": 55
-      },
-      {
-        "name": "Backend API (citas y disponibilidad)",
-        "hours": 70,
-        "rate": 55
-      },
-      {
-        "name": "Notificaciones push y recordatorios",
-        "hours": 25,
-        "rate": 55
-      },
-      {
-        "name": "Integración con pasarela de pago",
-        "hours": 30,
-        "rate": 60
-      },
-      {
-        "name": "Panel web de recepción",
-        "hours": 45,
-        "rate": 55
-      },
-      {
-        "name": "Testing y QA",
-        "hours": 40,
-        "rate": 40
-      },
-      {
-        "name": "Publicación en App Store y Google Play",
-        "hours": 15,
-        "rate": 55
-      }
-    ],
-    "team": "2 desarrolladores móviles + 1 desarrollador backend + 1 diseñador UX (part-time)",
-    "duration": "10-12 semanas"
+    "estimation": {
+      "language": "es",
+      "title": "App Móvil de Reserva de Citas",
+      "phases": [
+        {
+          "name": "Diseño UI/UX móvil",
+          "covers": "Pantallas de reserva, cambio y cancelación, y agenda de recepción.",
+          "profile": "design",
+          "hours": 50,
+          "assumptions": [
+            "Un mismo diseño para iOS y Android."
+          ]
+        },
+        {
+          "name": "App móvil multiplataforma (iOS y Android)",
+          "covers": "La app de los pacientes, con un solo código para las dos plataformas.",
+          "profile": "development",
+          "hours": 120,
+          "assumptions": [
+            "Se admiten las dos últimas versiones de cada sistema."
+          ]
+        },
+        {
+          "name": "Backend API (citas y disponibilidad)",
+          "covers": "Clínicas, profesionales, huecos libres y citas.",
+          "profile": "development",
+          "hours": 70,
+          "assumptions": [
+            "La agenda de la app sustituye a la actual."
+          ]
+        },
+        {
+          "name": "Notificaciones push y recordatorios",
+          "covers": "Avisos antes de cada cita y cuando cambia.",
+          "profile": "development",
+          "hours": 25,
+          "assumptions": [
+            "Los avisos son notificaciones de la app, sin SMS."
+          ]
+        },
+        {
+          "name": "Integración con pasarela de pago",
+          "covers": "Cobro de la señal al reservar y su devolución.",
+          "profile": "analysis",
+          "hours": 30,
+          "assumptions": [
+            "El cliente contrata la pasarela."
+          ]
+        },
+        {
+          "name": "Panel web de recepción",
+          "covers": "Agenda de cada clínica, con altas y cambios manuales.",
+          "profile": "development",
+          "hours": 45,
+          "assumptions": [
+            "Recepción trabaja con un navegador actual."
+          ]
+        },
+        {
+          "name": "Testing y QA",
+          "covers": "Pruebas en dispositivos reales y del cobro de la señal.",
+          "profile": "qa",
+          "hours": 40,
+          "assumptions": [
+            "Se prueba en cuatro dispositivos como máximo."
+          ]
+        },
+        {
+          "name": "Publicación en App Store y Google Play",
+          "covers": "Fichas de las tiendas, envío y revisión.",
+          "profile": "development",
+          "hours": 15,
+          "assumptions": [
+            "Las cuentas de desarrollador son del cliente."
+          ]
+        }
+      ],
+      "team": "2 desarrolladores móviles + 1 desarrollador backend + 1 diseñador UX (part-time)",
+      "weeks_min": 10,
+      "weeks_max": 12,
+      "risks": [
+        {
+          "risk": "Las tiendas rechazan la primera versión.",
+          "mitigation": "Enviar una versión de prueba dos semanas antes."
+        },
+        {
+          "risk": "Dos pacientes reservan el mismo hueco.",
+          "mitigation": "Bloquear el hueco mientras se paga la señal."
+        },
+        {
+          "risk": "Los pacientes desactivan las notificaciones.",
+          "mitigation": "Mostrar la próxima cita al abrir la app."
+        }
+      ],
+      "caveat": "Las horas crecen si la agenda tiene que sincronizarse con el programa que ya usan las clínicas.",
+      "confidence_pct": 75
+    }
   },
   {
-    "title": "Tienda Online con Integración ERP",
     "description": "El cliente vende productos de cosmética natural en tienda física y quiere una tienda online propia. Necesita catálogo con variantes y filtros, carrito y pago con tarjeta y Bizum, cálculo de envíos por zona, y un panel para gestionar pedidos, devoluciones y cupones de descuento. El stock debe sincronizarse con el ERP que ya usan en la tienda.",
-    "tasks": [
-      {
-        "name": "Diseño UI/UX",
-        "hours": 55,
-        "rate": 45
-      },
-      {
-        "name": "Catálogo de productos (variantes, filtros y búsqueda)",
-        "hours": 60,
-        "rate": 55
-      },
-      {
-        "name": "Carrito y checkout",
-        "hours": 45,
-        "rate": 55
-      },
-      {
-        "name": "Integración con pasarela de pago",
-        "hours": 30,
-        "rate": 60
-      },
-      {
-        "name": "Cálculo de envíos por zona",
-        "hours": 20,
-        "rate": 55
-      },
-      {
-        "name": "Panel de administración (pedidos, devoluciones y cupones)",
-        "hours": 65,
-        "rate": 55
-      },
-      {
-        "name": "Sincronización de stock con el ERP",
-        "hours": 50,
-        "rate": 60
-      },
-      {
-        "name": "Testing y QA",
-        "hours": 45,
-        "rate": 40
-      }
-    ],
-    "team": "2 desarrolladores full-stack + 1 desarrollador backend + 1 diseñador UX (part-time)",
-    "duration": "10-12 semanas"
+    "estimation": {
+      "language": "es",
+      "title": "Tienda Online con Integración ERP",
+      "phases": [
+        {
+          "name": "Diseño UI/UX",
+          "covers": "Catálogo, ficha de producto y compra, en móvil y escritorio.",
+          "profile": "design",
+          "hours": 55,
+          "assumptions": [
+            "El cliente aporta las fotografías y los textos."
+          ]
+        },
+        {
+          "name": "Catálogo de productos (variantes, filtros y búsqueda)",
+          "covers": "Productos con variantes, filtros y buscador.",
+          "profile": "development",
+          "hours": 60,
+          "assumptions": [
+            "Hasta unos mil productos."
+          ]
+        },
+        {
+          "name": "Carrito y checkout",
+          "covers": "Carrito, datos de envío y confirmación del pedido.",
+          "profile": "development",
+          "hours": 45,
+          "assumptions": [
+            "Se puede comprar sin crear una cuenta."
+          ]
+        },
+        {
+          "name": "Integración con pasarela de pago",
+          "covers": "Pago con tarjeta y Bizum, y devoluciones.",
+          "profile": "analysis",
+          "hours": 30,
+          "assumptions": [
+            "Una sola pasarela cubre los dos medios de pago."
+          ]
+        },
+        {
+          "name": "Cálculo de envíos por zona",
+          "covers": "Tarifas por zona y peso.",
+          "profile": "development",
+          "hours": 20,
+          "assumptions": [
+            "Las tarifas son fijas y no se consultan al transportista."
+          ]
+        },
+        {
+          "name": "Panel de administración (pedidos, devoluciones y cupones)",
+          "covers": "Gestión de pedidos, devoluciones y cupones de descuento.",
+          "profile": "development",
+          "hours": 65,
+          "assumptions": [
+            "Un único perfil de administrador."
+          ]
+        },
+        {
+          "name": "Sincronización de stock con el ERP",
+          "covers": "Intercambio de stock entre la tienda y el ERP.",
+          "profile": "analysis",
+          "hours": 50,
+          "assumptions": [
+            "El ERP tiene una API documentada."
+          ]
+        },
+        {
+          "name": "Testing y QA",
+          "covers": "Pruebas de compra, pago y sincronización.",
+          "profile": "qa",
+          "hours": 45,
+          "assumptions": [
+            "Hay un entorno de pruebas del ERP."
+          ]
+        }
+      ],
+      "team": "2 desarrolladores full-stack + 1 desarrollador backend + 1 diseñador UX (part-time)",
+      "weeks_min": 10,
+      "weeks_max": 12,
+      "risks": [
+        {
+          "risk": "La API del ERP no cubre lo necesario.",
+          "mitigation": "Hacer una prueba de conexión la primera semana."
+        },
+        {
+          "risk": "Se vende en la web un producto agotado en la tienda.",
+          "mitigation": "Reservar un margen de stock por producto."
+        },
+        {
+          "risk": "Las devoluciones de Bizum siguen otro proceso.",
+          "mitigation": "Confirmarlo con la pasarela antes de diseñar el panel."
+        }
+      ],
+      "caveat": "La sincronización con el ERP es lo que más puede crecer: depende de lo que permita su API.",
+      "confidence_pct": 70
+    }
   }
 ]

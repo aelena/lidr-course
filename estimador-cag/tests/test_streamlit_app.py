@@ -14,9 +14,9 @@ from streamlit.testing.v1 import AppTest
 from app.main import app as api
 from app.prompts.loader import render_estimation_prompt
 from app.schemas.estimation import DetailLevel, EstimationRequest, OutputFormat, ProjectType
-from app.services import budget, llm_service
-from app.services.llm_service import Completion, LLMServiceError
-from tests.conftest import ANSWER, BODY
+from app.services import budget
+from app.services.llm_service import LLMServiceError
+from tests.conftest import ANSWER, BODY, DRAFT_JSON
 from ui import api_client
 
 APP = Path(__file__).parent.parent / "streamlit_app.py"
@@ -30,25 +30,9 @@ def api_in_process(monkeypatch):
     monkeypatch.setattr(api_client, "http_client", lambda base_url: TestClient(api))
 
 
-@pytest.fixture
-def model(monkeypatch):
-    """The model behind the API: streams ANSWER and records the prompts it gets.
-
-    A test can make it fail (`fail`) or answer from the cache (`cache_hit`).
-    """
-    state = {"calls": [], "fail": None, "cache_hit": False}
-
-    def fake_stream(model, system, messages, *, max_tokens, reasoning_effort=None):
-        state["calls"].append((system, messages[0]["content"]))
-        yield ANSWER[:60]
-        if state["fail"]:
-            raise state["fail"]
-        yield ANSWER[60:]
-        tokens = (0, 0) if state["cache_hit"] else (800, 90)
-        return Completion(ANSWER, "stop", *tokens, cache_hit=state["cache_hit"])
-
-    monkeypatch.setattr(llm_service.llm_wrapper, "stream", fake_stream)
-    return state
+def _prompts(model) -> list[tuple[str, str]]:
+    """The (system, user) pairs that reached the model."""
+    return [(call["system"], call["messages"][0]["content"]) for call in model.calls]
 
 
 def _open() -> AppTest:
@@ -140,7 +124,7 @@ def test_the_user_writes_the_description_and_the_service_writes_the_prompt(app, 
 
     _submit(app, **choices)
 
-    assert model["calls"] == [render_estimation_prompt(EstimationRequest(**{**BODY, **choices}))]
+    assert _prompts(model) == [render_estimation_prompt(EstimationRequest(**{**BODY, **choices}))]
 
 
 def test_the_form_can_ask_for_another_version_of_the_prompt(app, model):
@@ -150,9 +134,9 @@ def test_the_form_can_ask_for_another_version_of_the_prompt(app, model):
     prompt_version.set_value("v2")
     _submit(app)
 
-    assert model["calls"] == [render_estimation_prompt(EstimationRequest(**BODY), "v2")]
+    assert _prompts(model) == [render_estimation_prompt(EstimationRequest(**BODY), "v2")]
     assert "**Versión del prompt:** `v2`" in _sidebar_text(app)
-    assert app.sidebar.expander[0].code[0].value == model["calls"][0][0]
+    assert app.sidebar.expander[0].code[0].value == model.calls[0]["system"]
 
 
 def test_the_estimation_stays_on_screen_after_another_interaction(app, model):
@@ -161,7 +145,7 @@ def test_the_estimation_stays_on_screen_after_another_interaction(app, model):
     app.run()  # any rerun: the stream is not read again
 
     assert ANSWER in _main_text(app)
-    assert len(model["calls"]) == 1
+    assert len(model.calls) == 1
 
 
 def test_a_new_estimation_clears_the_result_and_the_metrics(app, model):
@@ -179,11 +163,11 @@ def test_a_description_that_is_too_short_shows_the_problem_the_api_reports(app, 
 
     assert not app.exception
     assert "The request is not valid: /description" in app.error[0].value
-    assert model["calls"] == []
+    assert model.calls == []
 
 
 def test_a_provider_failure_is_shown_and_nothing_is_kept(app, model):
-    model["fail"] = LLMServiceError("OpenAI request failed")
+    model.answers = [LLMServiceError("OpenAI request failed")]
 
     _submit(app)
 
@@ -265,7 +249,7 @@ def test_the_sidebar_shows_the_system_prompt_of_the_default_choices(app, make_re
 def test_after_a_request_the_sidebar_shows_the_system_prompt_that_was_sent(app, model):
     _submit(app, output_format="narrative")
 
-    (sent, _), = model["calls"]
+    (sent, _), = _prompts(model)
     assert app.sidebar.expander[0].code[0].value == sent
     app.run()
     assert app.sidebar.expander[0].code[0].value == sent
@@ -302,13 +286,31 @@ def test_a_call_to_a_model_without_a_price_shows_no_cost(app, model, spending, m
     assert _metrics(app)["Coste"] == "sin precio"
 
 
-def test_an_answer_from_the_cache_is_marked_in_the_sidebar(app, model):
-    model["cache_hit"] = True
+def test_an_answer_from_the_cache_is_marked_in_the_sidebar(app, model, redis):
+    _submit(app)
+    _submit(app)
+
+    assert len(model.calls) == 1
+    assert any("cache" in note.value for note in app.sidebar.info)
+    assert _metrics(app)["Coste"] == "0,00000 USD"
+
+
+def test_a_corrected_answer_says_how_many_attempts_it_took(app, model):
+    model.answers = ["{}", DRAFT_JSON]
 
     _submit(app)
 
-    assert any("cache" in note.value for note in app.sidebar.info)
-    assert _metrics(app)["Coste"] == "0,00000 USD"
+    assert ANSWER in _main_text(app)
+    assert "2 intentos" in _sidebar_text(app)
+    assert _metrics(app)["Tokens de entrada"] == "1.600"
+
+
+def test_the_progress_of_the_stream_reaches_the_page(model):
+    model.answers, seen = ["{}", DRAFT_JSON], []
+    stream = api_client.EstimationStream(TestClient(api), BODY, on_progress=seen.append)
+
+    assert list(stream) == [ANSWER]
+    assert seen[0] == {"attempt": 1, "phases": 0} and seen[-1] == {"attempt": 2, "phases": 4}
 
 
 def test_an_answer_from_the_model_has_no_cache_mark(app, model):
@@ -355,7 +357,7 @@ def test_a_spent_budget_is_shown_in_the_page_and_in_the_sidebar(spending, monkey
     assert not app.exception
     assert "The daily budget has been reached" in app.error[0].value
     assert "Spent 1.2500 USD" in app.error[0].value
-    assert model["calls"] == []
+    assert model.calls == []
     assert "**1,2500 USD** de 1,00 USD" in _sidebar_text(app)
     assert "la API rechaza las llamadas" in app.sidebar.warning[0].value
 

@@ -15,6 +15,7 @@ if not RUN_LLM_EVAL:
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import fakeredis
 import pytest
@@ -23,15 +24,39 @@ from fastapi.testclient import TestClient
 from app.config import get_settings
 from app.main import app
 from app.schemas.estimation import EstimationRequest
-from app.services import budget, cache
+from app.schemas.result import Estimation
+from app.services import budget, cache, llm_service
+from app.services.llm_wrapper import Completion
 
-# A request as a client sends it, and an estimation as a model could answer it.
+# A request as a client sends it.
 BODY = {
     "description": "Una app para que los socios de un club de pádel reserven pista y paguen.",
     "project_type": "mobile_app",
     "detail_level": "medium",
     "output_format": "phases_table",
 }
+# What the model writes: hours and profiles, never a cost or a total.
+DRAFT = {
+    "language": "es",
+    "title": "App de Reservas del Club de Pádel",
+    "phases": [
+        {"name": name, "covers": covers, "profile": profile, "hours": hours, "assumptions": []}
+        for name, covers, profile, hours in (
+            ("Diseño UI/UX", "Pantallas de reserva y pago.", "design", 40),
+            ("App móvil (iOS y Android)", "La app de los socios.", "development", 110),
+            ("Backend de reservas y pagos", "Pistas, horarios y cobros.", "development", 70),
+            ("Testing y QA", "Pruebas de reserva y de cobro.", "qa", 30),
+        )
+    ],
+    "team": "2 desarrolladores móviles + 1 desarrollador backend",
+    "weeks_min": 8,
+    "weeks_max": 10,
+    "risks": [],
+    "caveat": "No incluye la gestión de torneos.",
+    "confidence_pct": 75,
+}
+DRAFT_JSON = json.dumps(DRAFT, ensure_ascii=False)
+# What the client reads for BODY: the same estimation, priced and laid out by the service.
 ANSWER = """\
 ## Estimación: App de Reservas del Club de Pádel
 
@@ -43,8 +68,47 @@ ANSWER = """\
 | Testing y QA | 30 | 1.200 |
 | **Total** | **250** | **12.900** |
 
+- **Diseño UI/UX:** Pantallas de reserva y pago.
+- **App móvil (iOS y Android):** La app de los socios.
+- **Backend de reservas y pagos:** Pistas, horarios y cobros.
+- **Testing y QA:** Pruebas de reserva y de cobro.
+
 - **Equipo recomendado:** 2 desarrolladores móviles + 1 desarrollador backend
-- **Duración estimada:** 8-10 semanas"""
+- **Duración estimada:** 8-10 semanas
+- **Confianza:** 75 %
+- **A tener en cuenta:** No incluye la gestión de torneos."""
+
+
+@pytest.fixture
+def draft():
+    """Build an estimation as the model would; a test names only the fields it cares about."""
+    return lambda **fields: Estimation(**{**DRAFT, **fields})
+
+
+@pytest.fixture
+def model(monkeypatch):
+    """The model behind the service: streams `answers` in turn and repeats the last one.
+
+    An answer is a text, or an exception that breaks the stream halfway. `calls`
+    keeps what each call received.
+    """
+    state = SimpleNamespace(
+        calls=[], answers=[DRAFT_JSON], tokens=(800, 90), finish_reason="stop", pieces=3
+    )
+
+    def fake_stream(model, system, messages, *, max_tokens, response_format=None):
+        turn = min(len(state.calls), len(state.answers) - 1)
+        state.calls.append({"model": model, "system": system, "messages": messages})
+        answer = state.answers[turn]
+        text = DRAFT_JSON[:200] if isinstance(answer, Exception) else answer
+        size = len(text) // state.pieces + 1
+        yield from (text[start : start + size] for start in range(0, len(text), size))
+        if isinstance(answer, Exception):
+            raise answer
+        return Completion(text, state.finish_reason, *state.tokens)
+
+    monkeypatch.setattr(llm_service.llm_wrapper, "stream", fake_stream)
+    return state
 
 
 @pytest.fixture

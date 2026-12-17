@@ -7,24 +7,24 @@ never names one. On top of it, this module adds:
   own retries, within the timeout) is sent to `LLM_FALLBACK_MODEL`. A model
   chosen in the request has no fallback: whoever asks for a model gets that
   model or an error.
-- **Cache.** An exchange already answered is served from Redis without calling
-  anyone (`app.services.cache`).
-- **Trace.** Each exchange leaves one `llm_call` log event with the model that
-  answered, its tokens, cost, latency and whether it came from the cache.
+- **Structure.** With `response_format`, the provider is told to answer with the
+  JSON of a Pydantic model. Whether it did is for the caller to check.
+- **Trace.** Each call leaves one `llm_call` log event with the model that
+  answered, its tokens, cost and latency.
 
-`complete` answers in one piece; `stream` yields the text as it is written.
+`stream` is the only call: whoever wants the answer in one piece drains it.
 """
 
 import time
 from collections.abc import Generator, Iterator, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any
 
 import litellm
 import structlog
+from pydantic import BaseModel
 
 from app.config import get_settings
-from app.services import cache
 from app.services.costs import call_cost
 
 log = structlog.get_logger()
@@ -37,20 +37,16 @@ Message = dict[str, str]
 # Text deltas while the model writes; the Completion is the generator's return value.
 CompletionStream = Generator[str, None, "Completion"]
 
-# What a provider reports when the answer is whole, as LiteLLM normalises it.
-COMPLETE = "stop"
-
 
 @dataclass(frozen=True)
 class Completion:
-    """One answer of a model. A cached answer spent nothing, so it carries no tokens."""
+    """One answer of a model."""
 
     text: str
     finish_reason: str
     input_tokens: int
     output_tokens: int
     model: str | None = None  # the model that answered; None = the one that was asked
-    cache_hit: bool = False
 
 
 class LLMServiceError(Exception):
@@ -119,6 +115,7 @@ def _request(
     messages: Sequence[Message],
     max_tokens: int,
     reasoning_effort: str | None,
+    response_format: type[BaseModel] | None,
 ) -> dict[str, Any]:
     settings = get_settings()
     return {
@@ -128,22 +125,13 @@ def _request(
         "max_tokens": max_tokens,
         "timeout": settings.llm_timeout_seconds,
         "num_retries": settings.llm_retries,
-        # A model that does not reason ignores reasoning_effort instead of rejecting it.
+        # A parameter the model does not know is dropped instead of rejected.
         "drop_params": True,
         **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
+        **({"response_format": response_format} if response_format else {}),
+        "stream": True,
+        "stream_options": {"include_usage": True},
     }
-
-
-def _key(
-    model: str,
-    system: str,
-    messages: Sequence[Message],
-    max_tokens: int,
-    reasoning_effort: str | None,
-) -> str:
-    return cache.cache_key(
-        system, messages, model, max_tokens=max_tokens, reasoning_effort=reasoning_effort
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -161,34 +149,14 @@ def _completion(text: str, finish_reason: str | None, usage: Any, model: str) ->
     )
 
 
-def _cached(key: str) -> Completion | None:
-    """A stored answer, as a completion that cost nothing."""
-    stored = cache.read(key)
-    return (
-        Completion(**{**stored, "input_tokens": 0, "output_tokens": 0, "cache_hit": True})
-        if stored
-        else None
-    )
-
-
-def _remember(key: str, completion: Completion) -> None:
-    """Only whole answers are worth repeating: a truncated one deserves another try."""
-    if completion.finish_reason == COMPLETE and completion.text.strip():
-        cache.write(key, asdict(completion))
-
-
-def _trace(
-    completion: Completion, t0: float, *, asked: str, streaming: bool, fallback: bool = False
-) -> Completion:
-    """Leave the record of an exchange and hand the completion on."""
+def _trace(completion: Completion, t0: float, *, asked: str, fallback: bool) -> Completion:
+    """Leave the record of a call and hand the completion on."""
     model = completion.model or asked
     log.info(
         "llm_call",
         model=model,
         provider=provider_of(model),
         fallback=fallback,
-        cache_hit=completion.cache_hit,
-        streaming=streaming,
         finish_reason=completion.finish_reason,
         input_tokens=completion.input_tokens,
         output_tokens=completion.output_tokens,
@@ -199,9 +167,7 @@ def _trace(
 
 
 def completion_cost(completion: Completion, asked: str) -> float | None:
-    """Cost in USD of one answer: nothing from the cache, None for a model without a price."""
-    if completion.cache_hit:
-        return 0.0
+    """Cost in USD of one answer; None for a model without a price."""
     return call_cost(
         completion.model or bare_name(asked), completion.input_tokens, completion.output_tokens
     )
@@ -223,42 +189,8 @@ def _all_failed(targets: Sequence[Target], error: Exception | None) -> LLMServic
 
 
 # ---------------------------------------------------------------------------
-# The two calls
+# The call
 # ---------------------------------------------------------------------------
-
-
-async def complete(
-    model: str,
-    system: str,
-    messages: Sequence[Message],
-    *,
-    max_tokens: int,
-    reasoning_effort: str | None = None,
-) -> Completion:
-    """Answer one system + conversation exchange in one piece."""
-    t0 = time.perf_counter()
-    key = _key(model, system, messages, max_tokens, reasoning_effort)
-    if hit := _cached(key):
-        return _trace(hit, t0, asked=model, streaming=False)
-
-    targets, error = targets_for(model), None
-    for target in targets:
-        try:
-            response = await litellm.acompletion(
-                **_request(target, system, messages, max_tokens, reasoning_effort)
-            )
-        except Exception as failure:  # LiteLLM raises its own and the providers' errors
-            _failed(target, error := failure, t0)
-            continue
-        choice = response.choices[0]
-        completion = _completion(
-            choice.message.content or "", choice.finish_reason, response.usage, response.model
-        )
-        _remember(key, completion)
-        return _trace(
-            completion, t0, asked=model, streaming=False, fallback=target is not targets[0]
-        )
-    raise _all_failed(targets, error) from error
 
 
 def _deltas(chunks: Iterator[Any], model: str) -> CompletionStream:
@@ -283,27 +215,23 @@ def stream(
     *,
     max_tokens: int,
     reasoning_effort: str | None = None,
+    response_format: type[BaseModel] | None = None,
 ) -> CompletionStream:
     """Stream one system + conversation exchange.
 
-    A cached answer arrives as a single delta. The fallback only steps in while
-    nothing has been written: half an answer from one model is not continued by another.
+    The fallback only steps in while nothing has been written: half an answer
+    from one model is not continued by another.
     """
     t0 = time.perf_counter()
-    key = _key(model, system, messages, max_tokens, reasoning_effort)
-    if hit := _cached(key):
-        yield hit.text
-        return _trace(hit, t0, asked=model, streaming=True)
-
     targets, error = targets_for(model), None
     for target in targets:
         written = False
         try:
             deltas = _deltas(
                 litellm.completion(
-                    **_request(target, system, messages, max_tokens, reasoning_effort),
-                    stream=True,
-                    stream_options={"include_usage": True},
+                    **_request(
+                        target, system, messages, max_tokens, reasoning_effort, response_format
+                    )
                 ),
                 target.model,
             )
@@ -320,9 +248,6 @@ def stream(
             if written:
                 break
             continue
-        _remember(key, completion)
-        return _trace(
-            completion, t0, asked=model, streaming=True, fallback=target is not targets[0]
-        )
+        return _trace(completion, t0, asked=model, fallback=target is not targets[0])
     raise _all_failed(targets, error) from error
 

@@ -65,7 +65,7 @@ def test_framework_errors_are_generic_problems(client, method, path, status, tit
 
 
 def test_an_unexpected_error_is_a_500_problem_that_hides_the_cause(monkeypatch):
-    async def broken_generate(request, version):
+    def broken_generate(request, version):
         raise RuntimeError("secret internal detail")
 
     monkeypatch.setattr(estimations, "generate_estimation", broken_generate)

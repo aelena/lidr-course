@@ -12,9 +12,10 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 
 ## Características
 
-- Formulario en Streamlit, cliente HTTP de la API: descripción del proyecto, tipo, nivel de detalle y formato de salida. La estimación aparece en streaming según la escribe el modelo.
+- Formulario en Streamlit, cliente HTTP de la API: descripción del proyecto, tipo, nivel de detalle y formato de salida. Mientras el modelo escribe se ve por qué fase va; la estimación aparece cuando está validada.
 - Contrato tipado con Pydantic: la petición es una descripción acotada y tres enums; cualquier otra cosa se rechaza con un `422` antes de llegar al modelo.
-- Prompt en plantillas Jinja2 versionadas (`app/prompts/estimation/v1/`), con un bloque condicional por cada opción y los ejemplos escritos en el formato pedido. La respuesta dice qué versión del prompt la produjo.
+- Salida estructurada: el modelo rellena un JSON con horas y perfiles, y el servicio calcula costes y totales y escribe el texto. El modelo no suma, así que no puede sumar mal. Una respuesta que no cumple el contrato se le devuelve con la lista de lo que falla.
+- Prompt en plantillas Jinja2 versionadas (`app/prompts/estimation/v1/`), con un bloque condicional por cada opción y los ejemplos escritos como el JSON que el modelo debe devolver. La respuesta dice qué versión del prompt la produjo.
 - Panel lateral de solo lectura con el system prompt que se envía, sus ejemplos, las métricas y el coste de la última llamada, y el gasto del día.
 - Endpoint `POST /api/v1/estimate`, que devuelve la estimación de una vez, y `POST /api/v1/estimate/stream`, que la envía por Server-Sent Events.
 - Una sola capa de acceso a los modelos, sobre [LiteLLM](https://docs.litellm.ai/): cambiar de proveedor es cambiar la configuración, con reintentos, tiempo máximo y un modelo de respaldo que responde cuando el principal falla.
@@ -34,7 +35,7 @@ flowchart TB
     subgraph FASE1["FASE 1 · Construcción del cache — estático, en plantillas versionadas"]
         direction TB
         I["<b>① Instrucciones</b><br/><i>app/prompts/estimation/v1/system.j2</i><br/>· Rol y reglas<br/>· Tarifas del mercado español (40–60 €/h)<br/>· Un bloque por tipo, formato y detalle"]
-        E["<b>② Ejemplos few-shot</b><br/><i>v1/examples.json · examples.j2</i><br/>· 3 estimaciones anteriores<br/>· Escritas en el formato pedido<br/>· Costes y totales calculados"]
+        E["<b>② Ejemplos few-shot</b><br/><i>v1/examples.json · examples.j2</i><br/>· 3 estimaciones anteriores<br/>· Validadas con el mismo schema<br/>que la respuesta del modelo"]
         A["<b>③ Loader</b><br/><i>app/prompts/loader.py</i><br/>render_estimation_prompt()<br/>Jinja2 · StrictUndefined"]
         C["<b>④ Mensaje de sistema · EL CACHE</b><br/>instrucciones + ejemplos<br/><i>Depende solo de las tres opciones:<br/>idéntico llamada tras llamada, es el prefijo<br/>que los proveedores pueden cachear</i>"]
         I --> A
@@ -44,9 +45,9 @@ flowchart TB
     subgraph FASE2["FASE 2 · Inferencia — dinámico, una vez por petición"]
         direction LR
         U["<b>⑤ Petición del usuario</b><br/><i>app/schemas/estimation.py</i><br/>EstimationRequest<br/>description<br/><i>+ project_type, detail_level,<br/>output_format</i>"]
-        M["<b>⑥ llm_wrapper.complete() · stream()</b><br/><i>app/services/llm_wrapper.py</i><br/>messages = [<br/>role: system → content: ⟨ cache ⟩<br/>role: user → content: ⟨ user.j2 ⟩<br/>]"]
+        M["<b>⑥ llm_wrapper.stream()</b><br/><i>app/services/llm_wrapper.py</i><br/>messages = [<br/>role: system → content: ⟨ cache ⟩<br/>role: user → content: ⟨ user.j2 ⟩<br/>]"]
         L["<b>⑦ Llamada al modelo</b><br/><i>LiteLLM → proveedor</i><br/>LLM_MODEL y, si falla,<br/>LLM_FALLBACK_MODEL<br/><i>solo si la pregunta<br/>no está en Redis</i>"]
-        R["<b>⑧ Respuesta</b><br/>EstimationResponse<br/><i>text · prompt_version · métricas</i>"]
+        R["<b>⑧ Respuesta</b><br/>JSON validado → EstimationResponse<br/><i>estimation · text · métricas</i>"]
         U --> M
         M --> L
         L --> R
@@ -70,7 +71,7 @@ flowchart TB
 
 El mensaje de sistema no contiene la descripción del proyecto: solo cambia con `project_type`, `detail_level` y `output_format`, así que hay 36 variantes y cada una se repite en todas las peticiones con las mismas opciones.
 
-Que el proveedor cobre menos por ese prefijo depende de su tamaño: OpenAI cachea la entrada a partir de 1024 tokens, y el mensaje de sistema de `v1` ronda los 1300. Con Anthropic habría que marcar además el bloque con `cache_control`, cosa que el servicio no hace.
+Que el proveedor cobre menos por ese prefijo depende de su tamaño: OpenAI cachea la entrada a partir de 1024 tokens, y el mensaje de sistema de `v1` ronda los 2300. Con Anthropic habría que marcar además el bloque con `cache_control`, cosa que el servicio no hace.
 
 ### Cómo viaja una petición
 
@@ -83,14 +84,15 @@ flowchart TB
     subgraph API["API LAYER"]
         direction LR
         ROUTER["<i>app/routers/estimations.py</i><br/><b>create_estimation(request)</b><br/><i>valida el contrato · llama al servicio · build de la respuesta</i>"]
-        SCHEMAS["<i>app/schemas/estimation.py</i><br/>EstimationRequest · 3 enums<br/>EstimationResponse"]
+        SCHEMAS["<i>app/schemas/estimation.py</i><br/>EstimationRequest · 3 enums<br/>EstimationResponse<br/><i>app/schemas/result.py</i><br/>Estimation · tarifas"]
     end
 
     subgraph SERVICE["SERVICE LAYER"]
         direction LR
-        LLM["<i>app/services/llm_service.py</i><br/><b>generate_estimation() · stream_estimation()</b><br/><i>prompt + llamada · coste y métricas de la petición</i>"]
-        WRAPPER["<i>app/services/llm_wrapper.py</i><br/><b>complete() · stream()</b><br/><i>única puerta a los modelos: cache · reintentos · timeout · modelo de respaldo · log llm_call</i>"]
+        LLM["<i>app/services/llm_service.py</i><br/><b>generate_estimation() · stream_estimation()</b><br/><i>prompt · cache · llamada · validación y correcciones · métricas</i>"]
+        WRAPPER["<i>app/services/llm_wrapper.py</i><br/><b>stream()</b><br/><i>única puerta a los modelos: salida JSON · reintentos · timeout · modelo de respaldo · log llm_call</i>"]
         BUDGET["<i>app/services/budget.py</i><br/><b>check_budget() · record_spend()</b><br/><i>gasto del día y presupuesto diario</i>"]
+        RENDER["<i>app/render.py</i><br/><b>render(estimation, request)</b><br/><i>datos → Markdown en el formato pedido</i>"]
     end
 
     subgraph PROMPTS["PROMPTS"]
@@ -107,9 +109,10 @@ flowchart TB
     LLM -- "① renderiza" --> LOADER
     TEMPLATES --> LOADER
     LLM --> BUDGET
-    LLM -- "② system + user" --> WRAPPER
-    WRAPPER -- "¿ya contestada?" --> REDIS
-    WRAPPER -- "si no" --> EXTERNAL
+    LLM -- "② ¿ya contestada?" --> REDIS
+    LLM -- "③ si no: system + user" --> WRAPPER
+    WRAPPER --> EXTERNAL
+    LLM -- "④ estimación válida" --> RENDER
     BUDGET --> REDIS
 
     classDef api stroke:#3b82f6,stroke-width:3px
@@ -118,7 +121,7 @@ flowchart TB
     classDef external stroke:#ef4444,stroke-width:3px
     classDef store stroke:#22d3ee,stroke-width:3px
     class ROUTER,SCHEMAS api
-    class LLM,WRAPPER,BUDGET service
+    class LLM,WRAPPER,BUDGET,RENDER service
     class LOADER,TEMPLATES context
     class EXTERNAL external
     class REDIS store
@@ -156,6 +159,7 @@ cp .env.example .env
 | `LLM_FALLBACK_MODEL` | Modelo de respaldo, que responde cuando `LLM_MODEL` falla. Con el nombre que le da LiteLLM: `gpt-4o`, `anthropic/claude-haiku-4-5`. Ver [Proveedores, reintentos y modelo de respaldo](#proveedores-reintentos-y-modelo-de-respaldo) | Sin valor: no hay respaldo |
 | `LLM_TIMEOUT_SECONDS` | Segundos que se espera a un modelo antes de dar la llamada por fallida | `30` |
 | `LLM_RETRIES` | Reintentos de una llamada fallida antes de pasar al modelo de respaldo | `2` |
+| `LLM_REPAIRS` | Veces que se pide al modelo que corrija una respuesta que no es una estimación válida. Ver [Salida estructurada](#salida-estructurada) | `2` |
 | `REDIS_URL` | Dirección de Redis (`redis://127.0.0.1:6379/0`), donde viven la cache de respuestas y el gasto del día. Ver [Cache de respuestas](#cache-de-respuestas) | Sin valor: no hay cache y el gasto se cuenta en memoria |
 | `CACHE_TTL_SECONDS` | Segundos que una respuesta guardada se sirve desde la cache antes de volver a preguntar al modelo | `86400` (un día) |
 | `APP_ENV` | Entorno de ejecución | `development` |
@@ -205,7 +209,7 @@ docker compose up -d
 
 ### Formulario
 
-![Se envía el formulario y la estimación se va escribiendo en streaming hasta quedar como una tabla de fases, con las métricas de la llamada en el panel lateral](docs/capturas/estimacion.gif)
+![Se envía el formulario, la página cuenta las fases que el modelo lleva escritas y aparece la estimación como una tabla, con las métricas de la llamada en el panel lateral](docs/capturas/estimacion.gif)
 
 Grabado por los [tests en el navegador](#tests-en-el-navegador), con un modelo simulado.
 
@@ -219,7 +223,7 @@ El formulario tiene los cuatro campos del contrato de la API y uno más para ele
 | Formato de salida | Botones de opción | Tabla de fases, Lista de partidas, Texto narrativo |
 | Versión del prompt | Desplegable | Las que informa la API (`v1`, `v2`); no forma parte del cuerpo de la petición, viaja en la query |
 
-Al pulsar "Generar estimación", el formulario construye un `EstimationRequest` y lo envía a `POST /api/v1/estimate/stream`. La respuesta se muestra en streaming: `st.write_stream` pinta cada fragmento en cuanto llega. La última estimación se guarda en `st.session_state`, así que sigue en pantalla mientras dure la sesión del navegador.
+Al pulsar "Generar estimación", el formulario construye un `EstimationRequest` y lo envía a `POST /api/v1/estimate/stream`. Mientras el modelo escribe, la página dice cuántas fases lleva (y si está corrigiendo una respuesta rechazada); el texto aparece de una vez, cuando la estimación ya está validada. La última estimación se guarda en `st.session_state`, así que sigue en pantalla mientras dure la sesión del navegador.
 
 Ya no es un chat. Con un cuadro de texto libre, el usuario tenía que saber pedir: qué formato, cuánto detalle. Ahora elige entre opciones cerradas y el servicio escribe el prompt, de modo que dos usuarios que piden lo mismo reciben lo mismo, cada combinación se puede probar, y la cache acierta más porque las peticiones se parecen.
 
@@ -263,21 +267,42 @@ Respuesta:
 ```json
 {
   "text": "## Estimación: App de Reservas del Club de Pádel ...",
+  "estimation": {
+    "language": "es",
+    "title": "App de Reservas del Club de Pádel",
+    "phases": [
+      {
+        "name": "Diseño UI/UX",
+        "covers": "Pantallas para reservar pistas y gestionar pagos.",
+        "profile": "design",
+        "hours": 40,
+        "assumptions": [],
+        "cost_eur": 1800
+      }
+    ],
+    "team": "2 desarrolladores móviles + 1 desarrollador backend",
+    "weeks_min": 8,
+    "weeks_max": 10,
+    "risks": [],
+    "caveat": "No incluye la gestión de torneos.",
+    "confidence_pct": 75,
+    "total_hours": 40,
+    "total_cost_eur": 1800
+  },
   "prompt_version": "v1",
   "model": "gpt-4o-mini",
   "provider": "openai",
   "finish_reason": "stop",
-  "input_tokens": 1390,
-  "output_tokens": 163,
-  "latency_ms": 6414,
-  "cost_usd": 0.0003063,
+  "attempts": 1,
+  "input_tokens": 2386,
+  "output_tokens": 254,
+  "latency_ms": 6263,
+  "cost_usd": 0.0005103,
   "cache_hit": false
 }
 ```
 
-`text` es la estimación tal como la escribe el modelo, en texto libre con el formato pedido. `prompt_version` dice qué versión de las plantillas la produjo (ver [Prompts en plantillas versionadas](#prompts-en-plantillas-versionadas)). `cost_usd` no sale del modelo: se calcula con los tokens de la respuesta y una tabla de precios (ver [Coste y presupuesto diario](#coste-y-presupuesto-diario)). `cache_hit` es `true` cuando la estimación salió de la [cache de respuestas](#cache-de-respuestas): entonces no hay tokens ni coste.
-
-La estimación es texto, no datos: la API no comprueba que las sumas del modelo cuadren, y `gpt-4o-mini` se equivoca al sumar con cierta frecuencia. Estructurar y validar la salida queda para la siguiente parte de la sesión.
+`estimation` es la estimación como datos y `text`, la misma en Markdown y en el formato pedido (ver [Salida estructurada](#salida-estructurada)). `attempts` son las veces que se preguntó al modelo: los tokens y el coste las suman todas. `prompt_version` dice qué versión de las plantillas la produjo (ver [Prompts en plantillas versionadas](#prompts-en-plantillas-versionadas)). `cost_usd` no sale del modelo: se calcula con los tokens de la respuesta y una tabla de precios (ver [Coste y presupuesto diario](#coste-y-presupuesto-diario)). `cache_hit` es `true` cuando la estimación salió de la [cache de respuestas](#cache-de-respuestas): entonces no hay tokens ni coste.
 
 Con proyectos de referencia:
 
@@ -299,12 +324,12 @@ La plantilla `user.j2` los recorre con un `{% for %}` y los escribe en un bloque
 Qué cambia cada opción en el prompt:
 
 - `project_type` añade al mensaje de sistema lo que hay que tener en cuenta en ese tipo de proyecto (en una app móvil, las plataformas y la publicación en las tiendas; en un pipeline de datos, las fuentes, la orquestación y la validación).
-- `output_format` elige la instrucción de formato y, además, el formato en que se escriben los ejemplos.
+- `output_format` le dice al modelo cómo se va a leer lo que escribe (una celda, una partida, un párrafo) y elige el formato del `text` que monta el servicio.
 - `detail_level` decide cuánto se explica: `summary` limita las fases, `medium` pide una línea por fase y `detailed` pide los supuestos de cada fase y al menos tres riesgos con su mitigación.
 
 ### Tarifas
 
-El prompt de sistema da tarifas de referencia en EUR por hora, sin IVA, y los ejemplos están valorados con las mismas:
+Los costes salen de estas tarifas en EUR por hora, sin IVA. El modelo asigna un perfil a cada fase y el servicio multiplica:
 
 | Perfil | EUR/hora |
 |---|---|
@@ -313,7 +338,7 @@ El prompt de sistema da tarifas de referencia en EUR por hora, sin IVA, y los ej
 | Testing y QA | 40 |
 | Análisis, ingeniería de datos, migración de datos e integraciones con terceros | 60 |
 
-Son una estimación de lo que factura una agencia de software en España, no datos de un estudio de mercado. Para ajustarlas hay que crear una versión nueva del prompt, con las tarifas en su `system.j2` y el `rate` de las tareas en su `examples.json`; un test comprueba que ambos coinciden.
+Son una estimación de lo que factura una agencia de software en España, no datos de un estudio de mercado. Están en un solo sitio, `RATES` en `app/schemas/result.py`: las plantillas del prompt las leen de ahí.
 
 En Windows, Git Bash y PowerShell pueden enviar los acentos en una codificación que la API rechaza con un 400. Guarda el cuerpo en un archivo UTF-8 y envíalo con `--data-binary "@body.json"`, o usa Swagger.
 
@@ -328,8 +353,6 @@ En Windows, Git Bash y PowerShell pueden enviar los acentos en una codificación
 | `GET` | `/health` | Estado del servicio, entorno, proveedor y modelo |
 | `GET` | `/docs` | Documentación Swagger |
 | `GET` | `/redoc` | Documentación ReDoc |
-
-Una respuesta cortada por `max_tokens` devuelve `200` con `finish_reason` distinto de `stop`.
 
 ### Errores
 
@@ -352,7 +375,7 @@ Todos los errores de la API siguen [Problem Details (RFC 9457)](https://www.rfc-
 |---|---|---|
 | `422` | `urn:estimador-cag:problem:validation-error` | El cuerpo no es válido. `errors` lleva una entrada por campo, con un puntero JSON al campo (`/description`; `/query/output_format` si es un parámetro de la query) |
 | `429` | `urn:estimador-cag:problem:budget-exceeded` | El gasto del día ha alcanzado `DAILY_BUDGET_USD` y `BUDGET_ACTION` es `block`. `detail` trae lo gastado y el límite, y la cabecera `Retry-After`, los segundos que faltan para las 00:00 UTC |
-| `502` | `urn:estimador-cag:problem:llm-provider-error` | Fallan el modelo y, si lo hay, su respaldo, o no devuelven una estimación utilizable. `detail` nombra los modelos que se intentaron y trae el mensaje del último |
+| `502` | `urn:estimador-cag:problem:llm-provider-error` | Fallan el modelo y, si lo hay, su respaldo, o el modelo no da una estimación válida tras `LLM_REPAIRS` correcciones. `detail` dice qué modelos se intentaron, o qué seguía fallando en la última respuesta |
 | `404`, `405`… | `about:blank` | Errores HTTP genéricos: el título es el del propio estado |
 | `500` | `about:blank` | Fallo inesperado. La causa va al log, no a la respuesta |
 
@@ -360,7 +383,7 @@ Todos los errores de la API siguen [Problem Details (RFC 9457)](https://www.rfc-
 
 ### Respuesta en streaming
 
-`POST /api/v1/estimate` responde de una vez. `POST /api/v1/estimate/stream` acepta el mismo cuerpo y envía el texto según lo escribe el modelo, como [Server-Sent Events](https://developer.mozilla.org/docs/Web/API/Server-sent_events):
+`POST /api/v1/estimate` responde de una vez. `POST /api/v1/estimate/stream` acepta el mismo cuerpo e informa de cómo va la respuesta, como [Server-Sent Events](https://developer.mozilla.org/docs/Web/API/Server-sent_events):
 
 ```bash
 curl -N -X POST http://127.0.0.1:8000/api/v1/estimate/stream \
@@ -369,25 +392,29 @@ curl -N -X POST http://127.0.0.1:8000/api/v1/estimate/stream \
 ```
 
 ```text
-event: token
-data: "## Estim"
+event: progress
+data: {"attempt": 1, "phases": 0}
+
+event: progress
+data: {"attempt": 1, "phases": 1}
 
 event: token
-data: "ación: App de Reservas\n\n"
+data: "## Estimación: App de Reservas\n\n1. Diseño UI/UX: 40 horas · 1.800 EUR\n…"
 
 event: done
-data: {"prompt_version": "v1", "model": "gpt-4o-mini", "provider": "openai", "finish_reason": "stop", "input_tokens": 1426, "output_tokens": 405, "latency_ms": 4801, "cost_usd": 0.0004569, "cache_hit": false, "first_token_ms": 791}
+data: {"prompt_version": "v1", "model": "gpt-4o-mini", "provider": "openai", "finish_reason": "stop", "attempts": 1, "input_tokens": 2399, "output_tokens": 303, "latency_ms": 4931, "cost_usd": 0.00054165, "cache_hit": false, "estimation": {…}, "first_token_ms": 1059}
 ```
 
 El `data` de cada evento es JSON:
 
 | Evento | `data` |
 |---|---|
-| `token` | Una cadena con el siguiente fragmento del texto. Va codificada como JSON para que los saltos de línea no rompan el formato: hay que decodificarla antes de concatenar |
+| `progress` | `phases`, las fases que el modelo lleva escritas, y `attempt`, el intento. Solo cifras: nada de lo que ha escrito está comprobado todavía |
+| `token` | Una cadena con el siguiente fragmento del texto. Hoy llega uno solo, con el texto entero y ya validado. Va codificada como JSON para que los saltos de línea no rompan el formato: hay que decodificarla antes de concatenar |
 | `done` | Los campos de la respuesta de `/estimate` salvo `text`, más `first_token_ms`. Es el último evento de una respuesta correcta |
 | `error` | Un objeto Problem Details (ver [Errores](#errores)) si el proveedor falla o si el presupuesto diario está agotado. Para entonces el estado HTTP ya es 200, así que el fallo se comunica con este evento |
 
-Un cuerpo inválido devuelve `422` antes de empezar a transmitir. Una respuesta cortada por `max_tokens` termina con un `done` cuyo `finish_reason` no es `stop`.
+Un cuerpo inválido devuelve `422` antes de empezar a transmitir.
 
 En Windows, usa `127.0.0.1` en lugar de `localhost` en los clientes: `localhost` prueba antes IPv6, donde uvicorn no escucha, y cada conexión tarda unos dos segundos más.
 
@@ -404,13 +431,36 @@ request = EstimationRequest(
     output_format="line_items",
 )
 stream = stream_estimation(request)
-for delta in stream:
-    print(delta, end="", flush=True)
+for step in stream:  # Progress(attempt=1, phases=3), … y al final el texto
+    print(step)
 
 stream.result  # mismas claves que la respuesta del endpoint, más first_token_ms
 ```
 
-El prompt se renderiza al crear el stream y no se llama al proveedor hasta que se empieza a iterar. `first_token_ms` es el tiempo hasta el primer fragmento; `latency_ms`, el total.
+El prompt se renderiza al crear el stream y no se llama al proveedor hasta que se empieza a iterar. `first_token_ms` es lo que tarda el modelo en empezar a escribir; `latency_ms`, el total. `generate_estimation(request)`, lo que usa `POST /estimate`, es este mismo stream leído hasta el final.
+
+### Salida estructurada
+
+El modelo no escribe la estimación: rellena un JSON con la forma de `Estimation` (`app/schemas/result.py`), que se envía al proveedor como `response_format`. El servicio hace el resto.
+
+```mermaid
+flowchart LR
+    M["<b>Modelo</b><br/><i>fases · perfil · horas<br/>equipo · semanas · riesgos</i>"] --> V{"¿válido?"}
+    V -- "no" --> C["Se le devuelve su respuesta<br/>con <b>todo</b> lo que falla<br/><i>hasta LLM_REPAIRS veces</i>"]
+    C --> M
+    V -- "sí" --> K["<b>Cálculo</b><br/>coste = horas × tarifa<br/>totales = suma"]
+    K --> T["<b>app/render.py</b><br/>tabla · lista · prosa"]
+    C -. "se agotan" .-> E["502"]
+```
+
+- **El modelo no calcula.** Dice cuántas horas lleva cada fase y qué perfil la hace. `cost_eur`, `total_hours` y `total_cost_eur` son campos calculados que no están en el schema que recibe. Antes escribía también los totales, y `gpt-4o-mini` se equivocaba: llegó a poner 11.850 EUR para fases que sumaban 10.850.
+- **El formato no depende del modelo.** `app/render.py` escribe el Markdown a partir de los datos, en español o en inglés según el idioma de la descripción (para cualquier otro idioma, los títulos salen en inglés).
+- **Una respuesta inválida se corrige.** Se añade a la conversación con la lista completa de problemas y se vuelve a preguntar. Cada intento se paga y cuenta en el gasto del día, también los rechazados. El log deja un `estimation_rejected` por cada uno.
+- **Los ejemplos del prompt pasan por el mismo schema.** `examples.json` se lee como `Estimation`: un ejemplo que enseñara una forma que luego se rechaza no dejaría arrancar la API.
+- **Nada se enseña antes de validarlo.** Por eso el stream informa del progreso con números y no con el texto a medio escribir.
+- **Se puede responder que no.** Si la descripción no es un proyecto de software o no da para estimarlo, `phases` llega vacío, la confianza es baja y `caveat` dice qué falta.
+
+El schema no usa `minLength`, `minimum` ni similares, porque hay proveedores que rechazan un schema estricto que los lleve; esas reglas son validadores de Pydantic.
 
 ### Proveedores, reintentos y modelo de respaldo
 
@@ -425,7 +475,7 @@ flowchart LR
     P -- "sigue fallando" --> F["<b>LLM_FALLBACK_MODEL</b><br/>mismos reintentos y timeout"]
     F -- "responde" --> OK
     F -- "falla también" --> E["502 · llm-provider-error"]
-    OK --> T["log <b>llm_call</b><br/><i>modelo · tokens · coste · latencia · fallback · cache_hit</i>"]
+    OK --> T["log <b>llm_call</b><br/><i>modelo · tokens · coste · latencia · fallback</i>"]
 ```
 
 - **Reintentos y tiempo máximo.** Una llamada que falla se reintenta hasta `LLM_RETRIES` veces, y cada intento espera como mucho `LLM_TIMEOUT_SECONDS`.
@@ -434,23 +484,23 @@ flowchart LR
 
 El proveedor de un modelo se lee de su nombre: el prefijo si lo lleva (`anthropic/…`, `gemini/…`), `anthropic` para los `claude-…`, `openai` para los `gpt-…`, y `LLM_PROVIDER` en otro caso. Las claves son `OPENAI_API_KEY` y `ANTHROPIC_API_KEY`; para otro proveedor habría que añadir su clave a `app/config.py`.
 
-Antes de todo esto, el wrapper mira si la pregunta ya está contestada en la [cache de respuestas](#cache-de-respuestas); si lo está, no se llama a ningún modelo.
+Antes de llamar al wrapper, el servicio mira si la pregunta ya está contestada en la [cache de respuestas](#cache-de-respuestas).
 
-Cada llamada deja en el log un evento `llm_call` con el modelo que respondió, el proveedor, si fue el respaldo, si salió de la cache, los tokens, el coste y la latencia; cada intento fallido deja un `llm_call_failed` con el tipo de error.
+Cada llamada deja en el log un evento `llm_call` con el modelo que respondió, el proveedor, si fue el respaldo, los tokens, el coste y la latencia; cada intento fallido deja un `llm_call_failed` con el tipo de error.
 
 Comprobado contra OpenAI: llamada completa, streaming con tokens y `finish_reason` reales, `reasoning_effort` descartado por `gpt-4o-mini`, y respaldo forzado con un modelo principal que no existe. El respaldo hacia Anthropic llega al proveedor, pero no se ha visto completar una respuesta: la cuenta de prueba no tenía saldo.
 
 ### Cache de respuestas
 
-Con `REDIS_URL` configurado, el wrapper guarda en Redis cada respuesta completa del modelo. Una pregunta idéntica a otra ya contestada se responde con lo guardado: no se llama al modelo, no hay tokens ni coste, y la respuesta llega en milisegundos en vez de en segundos.
+Con `REDIS_URL` configurado, el servicio guarda en Redis cada estimación válida. Una pregunta idéntica a otra ya contestada se responde con lo guardado: no se llama al modelo, no hay tokens ni coste, y la respuesta llega en milisegundos en vez de en segundos.
 
 ```mermaid
 flowchart LR
-    S["llm_service<br/><i>prompt + conversación</i>"] --> K["<b>Clave</b><br/>sha256 de system prompt +<br/>conversación + modelo +<br/>max_tokens + reasoning_effort"]
+    S["llm_service<br/><i>prompt + conversación</i>"] --> K["<b>Clave</b><br/>sha256 de system prompt +<br/>conversación + modelo +<br/>max_tokens + schema de salida"]
     K --> Q{"¿está en<br/>Redis?"}
     Q -- "sí · cache_hit" --> H["Respuesta guardada<br/><i>0 tokens · 0 USD · milisegundos</i>"]
     Q -- "no" --> M["Modelo<br/><i>reintentos · respaldo</i>"]
-    M --> W{"¿completa?<br/>finish_reason = stop"}
+    M --> W{"¿estimación<br/>válida?"}
     W -- "sí" --> G["Se guarda<br/>CACHE_TTL_SECONDS"]
     W -- "no" --> N["No se guarda"]
     G --> R["Respuesta"]
@@ -459,10 +509,10 @@ flowchart LR
 ```
 
 - **Coincidencia exacta.** La clave es un hash de todo lo que se envía al modelo: el mensaje de sistema, el mensaje del usuario, el modelo y los parámetros de generación. La misma descripción con otra opción (`project_type`, `detail_level`, `output_format`) es otra pregunta, porque cambia el mensaje de sistema. No es una cache semántica: una coma de diferencia es otra clave.
-- **Nada que invalidar a mano.** Una versión nueva del prompt cambia el mensaje de sistema y, con él, todas las claves: las respuestas antiguas dejan de encontrarse y caducan solas.
-- **Solo se guardan respuestas completas.** Una respuesta cortada por `max_tokens` o vacía no se guarda: la siguiente petición vuelve a preguntar al modelo.
+- **Nada que invalidar a mano.** Un cambio en el prompt o en el schema de la salida cambia todas las claves: las respuestas antiguas dejan de encontrarse y caducan solas.
+- **Solo se guardan estimaciones válidas**, bajo la pregunta original aunque hicieran falta correcciones. Si el modelo no llega a dar una, la siguiente petición vuelve a preguntar.
 - **La cache vale para los dos endpoints.** `/estimate` y `/estimate/stream` comparten las claves. En streaming, una respuesta guardada llega en un solo evento `token`.
-- **Una respuesta de la cache se reconoce**: `cache_hit` es `true`, `input_tokens` y `output_tokens` son `0` y `cost_usd` es `0.0`, así que no suma al gasto del día. El formulario lo avisa en el panel lateral, y el log lo recoge en `llm_call`.
+- **Una respuesta de la cache se reconoce**: `cache_hit` es `true`, `input_tokens` y `output_tokens` son `0` y `cost_usd` es `0.0`, así que no suma al gasto del día. El formulario lo avisa en el panel lateral, y el log lo recoge en `estimation_generated`. Como no cuesta nada, se sirve también con el presupuesto diario agotado.
 - **Caducidad.** Cada respuesta vive `CACHE_TTL_SECONDS` (un día por defecto). Para vaciar la cache antes: `docker compose exec redis redis-cli --scan --pattern "estimation:*"` lista las claves, y `FLUSHDB` lo borra todo, incluido el gasto del día.
 - **Redis es opcional y nunca rompe una petición.** Sin `REDIS_URL` no hay cache. Con Redis caído, cada consulta cuenta como fallo de cache, la escritura se descarta, la API avisa en el log (`cache_unavailable`) y la petición sigue su camino hacia el modelo, con medio segundo de espera como mucho.
 
@@ -482,7 +532,7 @@ app/prompts/
     │   ├── system.j2      # rol, tarifas, reglas y un bloque por cada elección de la petición
     │   ├── user.j2        # envuelve la descripción en <project_description>
     │   ├── examples.j2    # ejemplos few-shot; system.j2 lo incluye con {% include %}
-    │   └── examples.json  # los datos de esos ejemplos: tareas, horas y tarifa
+    │   └── examples.json  # esos ejemplos, como Estimation: lo mismo que debe devolver el modelo
     └── v2/                # una variación: tono conservador y otros ejemplos
         └── …              # los mismos cuatro archivos
 ```
@@ -500,9 +550,9 @@ flowchart LR
 
 - **Los campos de la petición son las variables de la plantilla.** `system.j2` tiene un bloque condicional por `project_type`, otro por `output_format` y otro por `detail_level`; el usuario elige entre opciones cerradas y el prompt lo escribe el servicio.
 - **La descripción solo viaja en el mensaje `user`**, igual que los proyectos de referencia. El mensaje `system` no los contiene, así que es idéntico para todas las peticiones con las mismas tres elecciones, y el proveedor puede cachear ese prefijo.
-- **Los ejemplos se escriben en el formato pedido.** `examples.j2` recorre `examples.json` y pinta cada estimación como tabla de fases, lista numerada o prosa, según `output_format`. Si los ejemplos fueran siempre una lista y las instrucciones pidieran una tabla, el modelo mezclaría los dos formatos. Costes y totales se calculan a partir de las horas y la tarifa de cada tarea.
+- **Los ejemplos se escriben como la respuesta.** `examples.j2` escribe cada estimación como el JSON que el modelo debe devolver, con los supuestos y los riesgos solo si el nivel de detalle los pide.
 - **`StrictUndefined`.** Una variable mal escrita en una plantilla hace fallar el render; no deja un hueco en el prompt.
-- **Una versión es una carpeta y no se edita una vez en uso.** Cambiar el prompt es crear `v2/` al lado de `v1/`. Cada versión se carga desde su propia carpeta, así que sus plantillas se incluyen por nombre (`{% include "examples.j2" %}`) y copiar la carpeta no obliga a tocar rutas. Una versión que no existe es un error que nombra las que sí.
+- **Una versión es una carpeta y no se edita una vez en uso.** Cambiar el prompt es crear `v2/` al lado de `v1/`. La excepción ha sido pasar a la salida estructurada: cambió lo que se pide al modelo, no cómo se le pide, y las dos versiones se adaptaron a la vez. Cada versión se carga desde su propia carpeta, así que sus plantillas se incluyen por nombre (`{% include "examples.j2" %}`) y copiar la carpeta no obliga a tocar rutas. Una versión que no existe es un error que nombra las que sí.
 - **Cada render deja un evento `prompt_rendered` en el log**, con la versión y una huella (los 12 primeros caracteres del SHA-256) del mensaje `system` y del `user`: sirve para saber qué prompt exacto produjo una respuesta sin volcar el prompt al log.
 
 #### Elegir la versión
@@ -518,14 +568,14 @@ curl -X POST "http://127.0.0.1:8000/api/v1/estimate?prompt_version=v2" \
 | | `v1` | `v2` |
 |---|---|---|
 | Tono | Estimación realista y justificada | Estimación conservadora: ante la duda, el tamaño mayor, con las horas redondeadas al múltiplo de 5 siguiente |
-| Cierre | El de su formato | Una línea que dice de qué parte se está menos seguro y por qué |
+| `caveat` | De qué dependen más las cifras | De qué parte se está menos seguro y por qué |
 | Ejemplos | Inventario, app de citas, tienda online | Cuadro de mando logístico, migración de una aplicación de expedientes |
 
 La versión va en la query y no en el cuerpo porque no describe el proyecto: es una decisión de quien opera el servicio, y así el contrato de la petición no cambia cuando aparece una versión nueva. Las versiones válidas son las carpetas que hay en disco al arrancar la API; otra cosa es un `422` que no llega al modelo. La respuesta lleva siempre `prompt_version`, de modo que dos estimaciones se pueden comparar sabiendo con qué prompt se hizo cada una, y la cache no las mezcla: otra versión es otro mensaje de sistema y, por tanto, otra clave.
 
 El formulario tiene un desplegable "Versión del prompt" con las versiones que informa la API.
 
-Los tests de `tests/prompts/` comprueban el render, no al modelo: que la descripción queda dentro de su bloque, que cada elección añade su instrucción y solo la suya, que las 36 combinaciones renderizan sin dejar huecos y que los ejemplos usan las tarifas que da el prompt. Corren en menos de un segundo y no llaman a ninguna API. No dicen si el prompt produce buenas estimaciones: eso solo se sabe evaluando respuestas reales.
+Los tests de `tests/prompts/` comprueban el render, no al modelo: que la descripción queda dentro de su bloque, que cada elección añade su instrucción y solo la suya, que las 36 combinaciones renderizan sin dejar huecos y que los ejemplos son respuestas válidas. Corren en menos de un segundo y no llaman a ninguna API. No dicen si el prompt produce buenas estimaciones: eso solo se sabe evaluando respuestas reales.
 
 ### Coste y presupuesto diario
 
@@ -599,7 +649,7 @@ Límites de esta versión:
 - **Con Redis caído, el presupuesto se afloja.** Mientras Redis no responde, la API avisa en el log (`spend_store_unavailable`) y cuenta el gasto en memoria desde cero, en lugar de rechazar las peticiones.
 - **La tabla de precios se mantiene a mano.** Los precios son los de la tabla de referencia del curso y no se han contrastado con los que publican hoy los proveedores. Si un proveedor cambia un precio, o se usa un modelo nuevo, hay que editar `PRICES` en `app/services/costs.py`.
 - **Un modelo que no está en la tabla no tiene coste.** Su `cost_usd` es `null`, la API lo avisa en el log (`model_price_unknown`) y la llamada no suma al gasto del día, así que el presupuesto no la ve.
-- **Solo cuentan las llamadas que acaban en una estimación.** Si el proveedor falla a mitad, o devuelve una respuesta vacía, la petición termina en error y sus tokens no se suman, aunque el proveedor los haya cobrado.
+- **Una llamada que falla a mitad no se cuenta**, aunque el proveedor cobre esos tokens: no llega a informar de ellos. Las respuestas rechazadas por no ser válidas sí se cuentan.
 - **Peticiones simultáneas.** Varias peticiones que pasan la comprobación a la vez se completan todas, aunque entre ellas superen el presupuesto.
 
 ## Estructura del proyecto
@@ -609,17 +659,19 @@ estimador-cag/
 ├── app/
 │   ├── main.py              # Aplicación FastAPI y endpoint /health
 │   ├── config.py            # Configuración desde .env y logging (structlog)
+│   ├── render.py            # Escribe una estimación en Markdown, en el formato pedido
 │   ├── problems.py          # Respuestas de error en formato Problem Details
 │   ├── routers/
 │   │   └── estimations.py   # Endpoints HTTP
 │   ├── schemas/
-│   │   └── estimation.py    # Schemas de request y response
+│   │   ├── estimation.py    # Schemas de request y response
+│   │   └── result.py        # La estimación como datos: lo que rellena el modelo, tarifas y cálculos
 │   ├── prompts/
 │   │   ├── loader.py        # Renderiza las plantillas de una versión (Jinja2)
 │   │   └── estimation/      # Una carpeta por versión del prompt de estimación (v1, v2): plantillas y ejemplos
 │   ├── services/
-│   │   ├── llm_service.py   # Orquesta una estimación (completa o en streaming): prompt, llamada y métricas
-│   │   ├── llm_wrapper.py   # Única puerta a los modelos (LiteLLM): cache, reintentos, timeout y modelo de respaldo
+│   │   ├── llm_service.py   # Orquesta una estimación: prompt, cache, llamada, correcciones y métricas
+│   │   ├── llm_wrapper.py   # Única puerta a los modelos (LiteLLM): reintentos, timeout y modelo de respaldo
 │   │   ├── cache.py         # Cache de respuestas en Redis: clave, lectura y escritura
 │   │   ├── redis_client.py  # Conexión a Redis que comparten la cache y el gasto del día
 │   │   ├── costs.py         # Tabla de precios y coste de una llamada
@@ -643,7 +695,7 @@ estimador-cag/
 
 Una versión del prompt que ya está en uso no se edita: se copia su carpeta (`app/prompts/estimation/v1/` a `v2/`) y se cambia la copia. Así una respuesta guardada, un log o una evaluación que digan `v1` siguen refiriéndose al mismo texto.
 
-Los ejemplos de una versión están en su `examples.json`. Cada entrada lleva `title`, `description`, `tasks`, `team` y `duration`, y cada tarea, `name`, `hours` y `rate` (EUR por hora del perfil que la hace). El coste de cada tarea y los totales de horas y de coste no se escriben: los calcula el loader a partir de esos dos datos.
+Los ejemplos de una versión están en su `examples.json`. Cada entrada lleva `description` y `estimation`, con los mismos campos que rellena el modelo; los costes y los totales no se escriben. Conviene dar supuestos y riesgos en todos: el prompt los incluye solo cuando se pide el nivel detallado.
 
 ## Sesiones del curso
 
@@ -662,6 +714,7 @@ Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un 
 |---|---|
 | `tests/prompts/` | El render de las plantillas: cada opción añade su bloque y solo el suyo, las 36 combinaciones, los ejemplos y el loader; y lo que debe cumplir cualquier versión (`test_versions.py`) |
 | `test_schemas.py`, `test_estimate_endpoint.py`, `test_estimate_stream.py` | El contrato de la API y que al modelo llegan dos mensajes, `system` y `user` |
+| `test_result.py`, `test_render.py`, `test_structured_output.py` | Los cálculos y reglas de la estimación, su Markdown en cada formato y las correcciones que se piden al modelo |
 | `test_llm_wrapper.py`, `test_cache.py` | Reintentos, modelo de respaldo y cache de respuestas |
 | `test_costs.py`, `test_budget.py`, `test_budget_api.py` | Coste por llamada, gasto del día y presupuesto |
 | `test_problems.py`, `test_health.py` | Formato de los errores y estado del servicio |
@@ -689,7 +742,7 @@ flowchart LR
 
 La API corre en un hilo del propio proceso de tests, y por eso el modelo se puede sustituir por un doble, igual que en los tests unitarios: no hace falta API key ni se gastan tokens. El formulario corre como en producción, en su propio proceso, y solo conoce la API por su dirección. Cada test parte de la página recién cargada y sin gasto acumulado.
 
-Comprueban lo que solo se ve en un navegador: que la página es un formulario con sus cuatro campos, que la respuesta en streaming acaba pintada como una tabla HTML, que el panel lateral muestra las cifras enteras, que las opciones elegidas con el ratón llegan al modelo como el prompt esperado y que un error de la API se lee en la página. Ya han servido: la primera ejecución enseñó que el coste y una etiqueta salían cortados en el panel lateral y que dos líneas de la estimación se pintaban pegadas, cosas que `AppTest` no ve porque no dibuja nada.
+Comprueban lo que solo se ve en un navegador: que la página es un formulario con sus cuatro campos, que la respuesta acaba pintada como una tabla HTML, que el panel lateral muestra las cifras enteras, que las opciones elegidas con el ratón llegan al modelo como el prompt esperado y que un error de la API se lee en la página. Ya han servido: la primera ejecución enseñó que el coste y una etiqueta salían cortados en el panel lateral y que dos líneas de la estimación se pintaban pegadas, cosas que `AppTest` no ve porque no dibuja nada.
 
 Cada ejecución deja capturas en `e2e-results/capturas/` (ignorado por git). Las imágenes de `docs/capturas/` salen de una ejecución y se copian a mano; el texto de la estimación que se ve en ellas es el del modelo simulado.
 

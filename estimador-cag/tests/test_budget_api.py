@@ -6,9 +6,7 @@ import pytest
 
 from app import problems
 from app.config import Settings
-from app.services import budget, llm_service
-from app.services.llm_service import Completion
-from tests.conftest import ANSWER as BASIC
+from app.services import budget
 from tests.conftest import BODY
 
 ESTIMATE, STREAM, USAGE = "/api/v1/estimate", "/api/v1/estimate/stream", "/api/v1/usage"
@@ -16,22 +14,9 @@ CALL_COST = 0.000174  # 800 input and 90 output tokens of gpt-4o-mini
 
 
 @pytest.fixture
-def provider_calls(monkeypatch) -> list[str]:
-    """Answer every provider call, complete or streamed, and record its model."""
-    calls = []
-
-    async def fake_complete(model, system, messages, *, max_tokens, reasoning_effort=None):
-        calls.append(model)
-        return Completion(BASIC, "stop", 800, 90)
-
-    def fake_stream(model, system, messages, *, max_tokens, reasoning_effort=None):
-        calls.append(model)
-        yield BASIC
-        return Completion(BASIC, "stop", 800, 90)
-
-    monkeypatch.setattr(llm_service.llm_wrapper, "complete", fake_complete)
-    monkeypatch.setattr(llm_service.llm_wrapper, "stream", fake_stream)
-    return calls
+def provider_calls(model) -> list[dict]:
+    """The calls that reach the provider."""
+    return model.calls
 
 
 @pytest.fixture

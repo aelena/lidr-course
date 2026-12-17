@@ -56,8 +56,8 @@ def test_a_submitted_form_shows_the_estimation_as_a_rendered_table(form, model, 
     expect(table.get_by_role("row")).to_have_count(6)  # header, four phases and the total
     expect(table).to_contain_text("12.900")
     closing = main(form).get_by_role("listitem")
-    expect(closing).to_have_count(2)  # team and duration, each on its own line
-    expect(closing.first).to_contain_text("Equipo recomendado:")
+    expect(closing).to_have_count(8)  # what each phase covers, team, duration, confidence, caveat
+    expect(closing.nth(4)).to_contain_text("Equipo recomendado:")
     assert [call["user"] for call in model] == [render_estimation_prompt(EstimationRequest(**BODY))[1]]
     shot("02-estimacion")
 

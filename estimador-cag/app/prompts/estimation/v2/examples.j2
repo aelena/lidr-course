@@ -1,5 +1,8 @@
 <examples>
-Estimations of past projects of the agency, in the layout you must use. Take from them the structure, the size of the phases and the prices; do not copy their numbers. They are written in Spanish: translate their headings if you answer in another language.
+Estimations of past projects of the agency, as the JSON you must return. Take from them the structure, the size of the phases and the tone; do not copy their numbers.
+{% if detail_level == "summary" %}
+Some have more phases than you may use: group yours.
+{% endif %}
 
 {% for example in examples %}
 <example number="{{ loop.index }}">
@@ -7,37 +10,7 @@ Estimations of past projects of the agency, in the layout you must use. Take fro
 {{ example.description }}
 </project_description>
 <estimation>
-{% if output_format == "phases_table" %}
-## Estimación: {{ example.title }}
-
-| Fase | Horas | Coste (EUR) |
-|---|---:|---:|
-{% for task in example.tasks %}
-| {{ task.name }} | {{ task.hours }} | {{ task.cost | thousands }} |
-{% endfor %}
-| **Total** | **{{ example.total_hours }}** | **{{ example.total_cost | thousands }}** |
-
-- **Equipo recomendado:** {{ example.team }}
-- **Duración estimada:** {{ example.duration }}
-{% elif output_format == "line_items" %}
-## Estimación: {{ example.title }}
-
-{% for task in example.tasks %}
-{{ loop.index }}. {{ task.name }}: {{ task.hours }} horas · {{ task.cost | thousands }} EUR
-{% endfor %}
-
-- **Total estimado:** {{ example.total_hours }} horas
-- **Coste total:** {{ example.total_cost | thousands }} EUR (sin IVA)
-- **Equipo recomendado:** {{ example.team }}
-- **Duración estimada:** {{ example.duration }}
-{% else %}
-El proyecto «{{ example.title }}» se estima en {{ example.total_hours }} horas de trabajo, con un coste de {{ example.total_cost | thousands }} EUR sin IVA.
-
-El trabajo se reparte así: {% for task in example.tasks %}{{ task.name }}, {{ task.hours }} horas ({{ task.cost | thousands }} EUR){{ "." if loop.last else "; " }}{% endfor %}
-
-
-El equipo recomendado es de {{ example.team }}, y la duración estimada, de {{ example.duration }}.
-{% endif %}
+{{ example.estimation.at(detail_level).as_written() }}
 </estimation>
 </example>
 {% endfor %}

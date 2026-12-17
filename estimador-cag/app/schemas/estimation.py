@@ -10,6 +10,8 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, Field, StringConstraints
 
+from app.schemas.result import Estimation
+
 
 class ProjectType(StrEnum):
     MOBILE_APP = "mobile_app"
@@ -68,6 +70,12 @@ class CallMetrics(BaseModel):
     model: str = Field(description="The model that answered: the fallback, if it stepped in.")
     provider: str
     finish_reason: str = Field(description="Why the model stopped generating.")
+    attempts: int = Field(
+        description=(
+            "Times the model was asked: one, plus one per correction, and 0 from the cache. "
+            "The tokens and the cost add them all up."
+        )
+    )
     input_tokens: int
     output_tokens: int
     latency_ms: int = Field(description="Time spent calling the model.")
@@ -88,13 +96,15 @@ class CallMetrics(BaseModel):
 
 
 class EstimationResponse(CallMetrics):
-    text: str = Field(description="The estimation as the model wrote it, in free text.")
+    text: str = Field(description="The estimation in Markdown, in the requested layout.")
+    estimation: Estimation = Field(description="The same estimation as data.")
 
 
 class StreamSummary(CallMetrics):
-    """The data of the `done` event: the metrics of a streamed estimation."""
+    """The data of the `done` event: the estimation as data and its metrics."""
 
-    first_token_ms: int | None = Field(description="Time until the first piece of text.")
+    estimation: Estimation
+    first_token_ms: int | None = Field(description="Time until the model started writing.")
 
 
 class ContextExample(BaseModel):

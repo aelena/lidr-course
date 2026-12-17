@@ -1,20 +1,15 @@
 """The wrapper against a LiteLLM that never leaves the process."""
 
-import asyncio
 from types import SimpleNamespace
 
 import pytest
 
+from app.schemas.result import Estimation
 from app.services import llm_wrapper
 from app.services.llm_wrapper import LLMServiceError, provider_of, targets_for
 
 QUESTION = [{"role": "user", "content": "Una reunión"}]
 USAGE = SimpleNamespace(prompt_tokens=800, completion_tokens=90)
-
-
-def _response(text: str, model: str, finish_reason: str = "stop") -> SimpleNamespace:
-    choice = SimpleNamespace(message=SimpleNamespace(content=text), finish_reason=finish_reason)
-    return SimpleNamespace(choices=[choice], usage=USAGE, model=model)
 
 
 def _chunks(text: str, model: str, finish_reason: str = "stop") -> list[SimpleNamespace]:
@@ -44,16 +39,11 @@ def litellm_calls(monkeypatch):
             raise outcome
         return outcome
 
-    async def fake_acompletion(**request):
-        outcome = answer(request)
-        return _response(outcome, request["model"].split("/")[1])
-
     def fake_completion(**request):
         outcome = answer(request)
         chunks = _chunks(outcome, request["model"].split("/")[1])
         return _broken_after(chunks[:1]) if outcome == "se corta" else iter(chunks)
 
-    monkeypatch.setattr(llm_wrapper.litellm, "acompletion", fake_acompletion)
     monkeypatch.setattr(llm_wrapper.litellm, "completion", fake_completion)
     return SimpleNamespace(calls=calls, answers=answers)
 
@@ -65,12 +55,6 @@ def fallback(spending, monkeypatch):
     monkeypatch.setattr(spending, "anthropic_api_key", type(spending.openai_api_key)("clave"))
 
 
-def _complete(model="gpt-4o-mini", **options):
-    return asyncio.run(
-        llm_wrapper.complete(model, "Sistema", QUESTION, max_tokens=500, **options)
-    )
-
-
 def _stream(model="gpt-4o-mini", **options):
     """The deltas of a stream and the completion it returns."""
     deltas, stream = [], llm_wrapper.stream(model, "Sistema", QUESTION, max_tokens=500, **options)
@@ -79,6 +63,10 @@ def _stream(model="gpt-4o-mini", **options):
             deltas.append(next(stream))
         except StopIteration as done:
             return deltas, done.value
+
+
+def _complete(model="gpt-4o-mini", **options):
+    return _stream(model, **options)[1]
 
 
 @pytest.mark.parametrize(
@@ -132,17 +120,27 @@ def test_a_call_sends_the_prompt_the_limits_and_the_key_of_its_provider(
             "num_retries": 3,
             "drop_params": True,
             "reasoning_effort": "high",
+            "stream": True,
+            "stream_options": {"include_usage": True},
         }
     ]
     assert (completion.text, completion.finish_reason) == ("Hola", "stop")
     assert (completion.input_tokens, completion.output_tokens) == (800, 90)
-    assert (completion.model, completion.cache_hit) == ("gpt-4o-mini", False)
+    assert completion.model == "gpt-4o-mini"
 
 
-def test_reasoning_effort_is_not_sent_unless_asked(litellm_calls):
+def test_optional_parameters_are_not_sent_unless_asked(litellm_calls):
     _complete()
 
-    assert "reasoning_effort" not in litellm_calls.calls[0]
+    assert not {"reasoning_effort", "response_format"} & set(litellm_calls.calls[0])
+
+
+def test_the_shape_of_the_answer_is_forced_on_every_model(litellm_calls, fallback):
+    litellm_calls.answers["openai/gpt-4o-mini"] = RuntimeError("503")
+
+    _complete(response_format=Estimation)
+
+    assert [call["response_format"] for call in litellm_calls.calls] == [Estimation, Estimation]
 
 
 def test_when_the_model_fails_the_fallback_answers(litellm_calls, fallback):

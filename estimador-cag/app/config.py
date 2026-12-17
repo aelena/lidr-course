@@ -25,6 +25,8 @@ class Settings(BaseSettings):
     llm_fallback_model: str | None = None
     llm_timeout_seconds: float = Field(default=30, gt=0)
     llm_retries: int = Field(default=2, ge=0)
+    # Times the model is asked to correct an answer that does not hold up.
+    llm_repairs: int = Field(default=2, ge=0)
     # Redis holds the answer cache and the daily spend. None = no cache, spend in memory.
     redis_url: str | None = None
     cache_ttl_seconds: int = Field(default=86_400, gt=0)

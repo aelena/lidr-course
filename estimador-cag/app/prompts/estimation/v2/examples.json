@@ -1,103 +1,211 @@
 [
   {
-    "title": "Cuadro de Mando de Operaciones Logísticas",
     "description": "El cliente es una empresa de logística que reparte sus datos entre tres sistemas: el de gestión de flota, el de facturación y varias hojas de cálculo. La dirección quiere un cuadro de mando único con indicadores de entregas a tiempo, coste por ruta y ocupación de vehículos, actualizado cada noche, con filtros por delegación y exportación a PDF.",
-    "tasks": [
-      {
-        "name": "Análisis de fuentes y definición de indicadores",
-        "hours": 30,
-        "rate": 60
-      },
-      {
-        "name": "Pipelines de carga de datos (3 fuentes)",
-        "hours": 75,
-        "rate": 60
-      },
-      {
-        "name": "Modelo de datos y almacén",
-        "hours": 40,
-        "rate": 60
-      },
-      {
-        "name": "Backend API de indicadores",
-        "hours": 35,
-        "rate": 55
-      },
-      {
-        "name": "Dashboard web con filtros por delegación",
-        "hours": 60,
-        "rate": 55
-      },
-      {
-        "name": "Exportación de informes a PDF",
-        "hours": 15,
-        "rate": 55
-      },
-      {
-        "name": "Autenticación y roles",
-        "hours": 20,
-        "rate": 55
-      },
-      {
-        "name": "Testing y QA",
-        "hours": 30,
-        "rate": 40
-      }
-    ],
-    "team": "1 ingeniero de datos + 1 desarrollador full-stack + 1 diseñador UX (part-time)",
-    "duration": "8-10 semanas"
+    "estimation": {
+      "language": "es",
+      "title": "Cuadro de Mando de Operaciones Logísticas",
+      "phases": [
+        {
+          "name": "Análisis de fuentes y definición de indicadores",
+          "covers": "Inventario de los datos de cada sistema y definición de cada indicador.",
+          "profile": "analysis",
+          "hours": 30,
+          "assumptions": [
+            "Hay una persona del cliente que conoce los tres sistemas."
+          ]
+        },
+        {
+          "name": "Pipelines de carga de datos (3 fuentes)",
+          "covers": "Carga nocturna de flota, facturación y hojas de cálculo.",
+          "profile": "analysis",
+          "hours": 75,
+          "assumptions": [
+            "Los dos sistemas permiten leer su base de datos."
+          ]
+        },
+        {
+          "name": "Modelo de datos y almacén",
+          "covers": "Modelo común de rutas, vehículos y entregas.",
+          "profile": "analysis",
+          "hours": 40,
+          "assumptions": [
+            "Se carga un año de histórico."
+          ]
+        },
+        {
+          "name": "Backend API de indicadores",
+          "covers": "Consulta de los indicadores por fecha y delegación.",
+          "profile": "development",
+          "hours": 35,
+          "assumptions": [
+            "Los datos se actualizan una vez al día."
+          ]
+        },
+        {
+          "name": "Dashboard web con filtros por delegación",
+          "covers": "Indicadores, gráficos y filtros por delegación.",
+          "profile": "development",
+          "hours": 60,
+          "assumptions": [
+            "Un solo cuadro de mando para toda la dirección."
+          ]
+        },
+        {
+          "name": "Exportación de informes a PDF",
+          "covers": "Informe en PDF de la vista que se está consultando.",
+          "profile": "development",
+          "hours": 15,
+          "assumptions": [
+            "Una única plantilla de informe."
+          ]
+        },
+        {
+          "name": "Autenticación y roles",
+          "covers": "Acceso de la dirección y de cada delegación a sus datos.",
+          "profile": "development",
+          "hours": 20,
+          "assumptions": [
+            "Las cuentas se crean a mano."
+          ]
+        },
+        {
+          "name": "Testing y QA",
+          "covers": "Contraste de los indicadores con los informes actuales.",
+          "profile": "qa",
+          "hours": 30,
+          "assumptions": [
+            "El cliente aporta informes de tres meses para comparar."
+          ]
+        }
+      ],
+      "team": "1 ingeniero de datos + 1 desarrollador full-stack + 1 diseñador UX (part-time)",
+      "weeks_min": 8,
+      "weeks_max": 10,
+      "risks": [
+        {
+          "risk": "Las hojas de cálculo cambian de formato sin aviso.",
+          "mitigation": "Validar cada archivo al cargarlo y avisar del fallo."
+        },
+        {
+          "risk": "Cada delegación calcula un indicador de otra forma.",
+          "mitigation": "Cerrar las definiciones antes de programar."
+        },
+        {
+          "risk": "La carga nocturna no termina a tiempo.",
+          "mitigation": "Cargar solo los cambios del día."
+        }
+      ],
+      "caveat": "La calidad de las hojas de cálculo es la parte menos segura: no se ha visto ninguna.",
+      "confidence_pct": 70
+    }
   },
   {
-    "title": "Migración a Web de la Aplicación de Gestión de Expedientes",
     "description": "El cliente, una gestoría, trabaja con una aplicación de escritorio de hace quince años que solo funciona en los ordenadores de la oficina. Quiere pasarla a web para que el equipo trabaje en remoto: gestión de clientes y expedientes, calendario de vencimientos fiscales con avisos por correo, y un área privada donde los clientes suban documentos. Hay que migrar los datos históricos sin parar la actividad.",
-    "tasks": [
-      {
-        "name": "Análisis de la aplicación actual y de sus datos",
-        "hours": 35,
-        "rate": 60
-      },
-      {
-        "name": "Diseño UI/UX",
-        "hours": 45,
-        "rate": 45
-      },
-      {
-        "name": "Backend API (clientes y expedientes)",
-        "hours": 80,
-        "rate": 55
-      },
-      {
-        "name": "Calendario de vencimientos y avisos por correo",
-        "hours": 35,
-        "rate": 55
-      },
-      {
-        "name": "Área privada de clientes con subida de documentos",
-        "hours": 50,
-        "rate": 55
-      },
-      {
-        "name": "Autenticación y roles",
-        "hours": 25,
-        "rate": 55
-      },
-      {
-        "name": "Migración de datos históricos",
-        "hours": 60,
-        "rate": 60
-      },
-      {
-        "name": "Testing y QA",
-        "hours": 45,
-        "rate": 40
-      },
-      {
-        "name": "Puesta en marcha en paralelo y formación",
-        "hours": 20,
-        "rate": 55
-      }
-    ],
-    "team": "2 desarrolladores full-stack + 1 desarrollador backend + 1 diseñador UX (part-time)",
-    "duration": "12-14 semanas"
+    "estimation": {
+      "language": "es",
+      "title": "Migración a Web de la Aplicación de Gestión de Expedientes",
+      "phases": [
+        {
+          "name": "Análisis de la aplicación actual y de sus datos",
+          "covers": "Funciones que se usan de verdad y estructura de los datos.",
+          "profile": "analysis",
+          "hours": 35,
+          "assumptions": [
+            "Hay acceso a la base de datos de la aplicación."
+          ]
+        },
+        {
+          "name": "Diseño UI/UX",
+          "covers": "Gestión de expedientes, calendario y área de clientes.",
+          "profile": "design",
+          "hours": 45,
+          "assumptions": [
+            "No se reproduce el diseño de la aplicación antigua."
+          ]
+        },
+        {
+          "name": "Backend API (clientes y expedientes)",
+          "covers": "Clientes, expedientes y su documentación.",
+          "profile": "development",
+          "hours": 80,
+          "assumptions": [
+            "Se mantienen los tipos de expediente actuales."
+          ]
+        },
+        {
+          "name": "Calendario de vencimientos y avisos por correo",
+          "covers": "Vencimientos fiscales y avisos por correo.",
+          "profile": "development",
+          "hours": 35,
+          "assumptions": [
+            "El calendario fiscal se actualiza a mano cada año."
+          ]
+        },
+        {
+          "name": "Área privada de clientes con subida de documentos",
+          "covers": "Acceso de los clientes para subir y consultar documentos.",
+          "profile": "development",
+          "hours": 50,
+          "assumptions": [
+            "Los documentos no necesitan firma electrónica."
+          ]
+        },
+        {
+          "name": "Autenticación y roles",
+          "covers": "Cuentas de empleados y de clientes, con permisos distintos.",
+          "profile": "development",
+          "hours": 25,
+          "assumptions": [
+            "Segundo factor solo para los empleados."
+          ]
+        },
+        {
+          "name": "Migración de datos históricos",
+          "covers": "Traspaso de los datos históricos, con ensayos previos.",
+          "profile": "analysis",
+          "hours": 60,
+          "assumptions": [
+            "Se migran los expedientes de los últimos diez años."
+          ]
+        },
+        {
+          "name": "Testing y QA",
+          "covers": "Pruebas de los procesos fiscales y de la migración.",
+          "profile": "qa",
+          "hours": 45,
+          "assumptions": [
+            "La gestoría valida una muestra de expedientes."
+          ]
+        },
+        {
+          "name": "Puesta en marcha en paralelo y formación",
+          "covers": "Uso simultáneo de las dos aplicaciones y formación del equipo.",
+          "profile": "development",
+          "hours": 20,
+          "assumptions": [
+            "Dos semanas en paralelo."
+          ]
+        }
+      ],
+      "team": "2 desarrolladores full-stack + 1 desarrollador backend + 1 diseñador UX (part-time)",
+      "weeks_min": 12,
+      "weeks_max": 14,
+      "risks": [
+        {
+          "risk": "Los datos antiguos tienen incoherencias.",
+          "mitigation": "Hacer dos ensayos de migración antes de la definitiva."
+        },
+        {
+          "risk": "La puesta en marcha coincide con un cierre fiscal.",
+          "mitigation": "Fijar la fecha fuera de los trimestres."
+        },
+        {
+          "risk": "El equipo sigue usando la aplicación antigua.",
+          "mitigation": "Dejarla en solo lectura al terminar el periodo en paralelo."
+        }
+      ],
+      "caveat": "La migración de los datos históricos es la parte menos segura: depende de su estado real.",
+      "confidence_pct": 65
+    }
   }
 ]

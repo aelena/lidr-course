@@ -7,7 +7,7 @@ from `app`.
 """
 
 import json
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 
 import httpx
@@ -129,14 +129,19 @@ def _sse_events(lines: Iterator[str]) -> Iterator[tuple[str, Any]]:
 class EstimationStream:
     """The text of an estimation as the API streams it.
 
-    Once iterated to the end, `result` holds the metrics of the call
-    (prompt version, model, tokens, times). Nothing is sent until iteration starts.
+    `on_progress` gets how far the model is (`attempt`, `phases`) until the text
+    arrives. Once iterated to the end, `result` holds the estimation as data and
+    the metrics of the call. Nothing is sent until iteration starts.
     """
 
     def __init__(
-        self, client: httpx.Client, request: EstimationRequest, prompt_version: str | None = None
+        self,
+        client: httpx.Client,
+        request: EstimationRequest,
+        prompt_version: str | None = None,
+        on_progress: Callable[[dict[str, int]], None] = lambda progress: None,
     ) -> None:
-        self._client, self._body = client, request
+        self._client, self._body, self._on_progress = client, request, on_progress
         # None leaves the choice to the API: its default version.
         self._params = {"prompt_version": prompt_version} if prompt_version else {}
         self.result: dict[str, Any] | None = None
@@ -154,6 +159,8 @@ class EstimationStream:
                 for event, data in _sse_events(response.iter_lines()):
                     if event == "token":
                         yield data
+                    elif event == "progress":
+                        self._on_progress(data)
                     elif event == "done":
                         self.result = data
                     elif event == "error":

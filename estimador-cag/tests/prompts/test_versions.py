@@ -33,14 +33,12 @@ def test_a_version_renders_every_combination_of_choices(make_request, version):
         assert not re.search(r"{[{%]|[%}]}", system + user)
 
 
-def test_a_version_carries_two_or_three_examples_at_the_rates_it_gives(make_request, version):
+def test_a_version_carries_two_or_three_examples(make_request, version):
     system, _ = render_estimation_prompt(make_request(), version)
     examples = load_examples(version=version)
-    rates = {int(rate) for rate in re.findall(r"(\d+) EUR/hour", system)}
 
     assert 2 <= len(examples) <= 3
     assert system.count("<example number=") == len(examples)
-    assert {task["rate"] for example in examples for task in example["tasks"]} <= rates
 
 
 def test_the_templates_of_a_version_never_name_a_version(version):
@@ -52,7 +50,7 @@ def test_the_templates_of_a_version_never_name_a_version(version):
 
 def test_v2_is_the_conservative_variation_with_other_examples(make_request):
     (v1, _), (v2, _) = (render_estimation_prompt(make_request(), v) for v in ("v1", "v2"))
-    titles = {v: {example["title"] for example in load_examples(version=v)} for v in VERSIONS}
+    titles = {v: {example.estimation.title for example in load_examples(version=v)} for v in VERSIONS}
 
     assert "conservative estimation" in v2 and "conservative" not in v1
     assert "least sure of" in v2 and "least sure of" not in v1
