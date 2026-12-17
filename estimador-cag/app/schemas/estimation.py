@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.schemas.result import Estimation
+from app.sessions import ProjectMetadata
 
 
 class ProjectType(StrEnum):
@@ -60,6 +61,20 @@ class EstimationRequest(BaseModel):
         default=None,
         max_length=5,
         description="Similar projects to calibrate against, on top of the prompt's own examples.",
+    )
+
+
+# A message of a conversation may be the minutes of a meeting, or just "no payments".
+Transcript = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=3, max_length=20_000)
+]
+
+
+class TurnRequest(EstimationRequest):
+    """A message of a conversation, with the choices its estimation is written with."""
+
+    description: Transcript = Field(
+        description="What the client says now: the project, or what changes in it."
     )
 
 
@@ -126,6 +141,48 @@ class StreamSummary(CallMetrics):
 
     estimation: Estimation
     first_token_ms: int | None = Field(description="Time until the model started writing.")
+
+
+class AttachmentInfo(BaseModel):
+    """What was done with a file."""
+
+    name: str
+    route: Literal["extract", "upload"] = Field(
+        description="Its text travels in the prompt, or the model reads the file itself."
+    )
+    chars: int = Field(description="Characters of text read from it.")
+    truncated: bool = Field(description="It was longer than MAX_ATTACHMENT_CHARS: the rest is unread.")
+
+
+class SessionCreated(BaseModel):
+    session_id: str = Field(description="Identifies the conversation in every later request.")
+
+
+class SessionState(SessionCreated):
+    """A conversation as the service remembers it."""
+
+    turns: int = Field(description="Messages answered so far.")
+    turns_in_history: int = Field(description="Those that still travel to the model.")
+    max_turns: int = Field(description="MAX_TURNS: the size of that window.")
+    project_metadata: ProjectMetadata = Field(
+        description="The facts of the project, which outlive the turns they came from."
+    )
+    documents: list[AttachmentInfo] = Field(description="The attachments, sent with every turn.")
+
+
+class TurnOutcome(BaseModel):
+    session: SessionState = Field(description="The conversation after this turn.")
+    memory_updated: bool = Field(
+        description="False when the facts could not be extracted: they stay as they were."
+    )
+
+
+class TurnResponse(EstimationResponse, TurnOutcome):
+    """The estimation of a turn. Its cost includes extracting the facts."""
+
+
+class TurnSummary(StreamSummary, TurnOutcome):
+    """The data of the `done` event of a turn."""
 
 
 class ContextExample(BaseModel):

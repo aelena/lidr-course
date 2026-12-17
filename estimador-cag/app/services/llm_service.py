@@ -182,7 +182,7 @@ def _result(
     return {"text": render(estimation, request), "estimation": estimation, **metrics}
 
 
-def _total(costs: tuple[float | None, ...]) -> float | None:
+def total(costs: tuple[float | None, ...]) -> float | None:
     """The sum of some costs; unknown as soon as one of them is."""
     return None if None in costs else round(sum(costs), 8)
 
@@ -194,16 +194,22 @@ def _spent(answer: Answer, searched: tuple[float | None, ...]) -> dict[str, Any]
         "attempts": len(answer.completions),
         "input_tokens": sum(c.input_tokens for c in answer.completions),
         "output_tokens": sum(c.output_tokens for c in answer.completions),
-        "cost_usd": _total(searched + answer.costs),
+        "cost_usd": total(searched + answer.costs),
         "first_token_ms": answer.first_token_ms,
         "warnings": list(answer.warnings),
     }
 
 
-def _pipeline(
+def answer_messages(
     request: EstimationRequest, version: str, system: str, messages: list[Message],
-    masked: dict[str, int],
+    masked: dict[str, int], *, by_meaning: bool = True,
 ) -> Pipeline:  # fmt: skip
+    """Answer the last of some messages.
+
+    The exact cache always applies, because its key covers the whole exchange.
+    The semantic one compares descriptions alone, so it only serves a question
+    with nothing before it: `by_meaning` says whether this is one.
+    """
     asked, t0 = get_settings().llm_model, time.perf_counter()
 
     def question(*messages: Message) -> str:
@@ -218,7 +224,7 @@ def _pipeline(
         )  # fmt: skip
 
     # The cheapest first: an exact match is free, so not even the budget is checked.
-    key = question(user := messages[0])
+    key = question(*messages)
     if stored := cache.read(key):
         result = reuse(stored, "exact")
         yield result["text"]
@@ -228,15 +234,18 @@ def _pipeline(
     moderate(request)  # a cached question already went through it
 
     # All that shapes the answer except the description, which is compared by its meaning.
-    bucket = question({**user, "content": user["content"].replace(request.description, "")})
-    found = semantic_cache.lookup(bucket, request.description)
+    bucket, found = "", semantic_cache.Lookup()
+    if by_meaning:
+        user = messages[-1]
+        bucket = question({**user, "content": user["content"].replace(request.description, "")})
+        found = semantic_cache.lookup(bucket, request.description)
     for cost in found.costs:
         record_spend(cost)
     if found.hit:
         cache.write(key, found.hit.answer)  # the next time, this wording is an exact match
         result = reuse(
             found.hit.answer, "semantic",
-            similarity=found.hit.similarity, cost_usd=_total(found.costs),
+            similarity=found.hit.similarity, cost_usd=total(found.costs),
         )  # fmt: skip
         yield result["text"]
         return result
@@ -288,7 +297,7 @@ def stream_estimation(
         description_chars=len(request.description),
     )
     return EstimationStream(
-        _pipeline(request, version, system, [{"role": "user", "content": user}], masked)
+        answer_messages(request, version, system, [{"role": "user", "content": user}], masked)
     )
 
 

@@ -28,6 +28,7 @@ from app.schemas.estimation import EstimationRequest
 from app.schemas.result import Estimation
 from app.services import budget, cache, llm_service, semantic_cache
 from app.services.llm_wrapper import Completion
+from app.sessions import ProjectUpdate
 
 # A request as a client sends it.
 BODY = {
@@ -62,6 +63,14 @@ DRAFT = {
     "confidence_pct": 75,
 }
 DRAFT_JSON = json.dumps(DRAFT, ensure_ascii=False)
+# What the extractor writes after a turn that brings nothing but the size of the team.
+FACTS = {
+    "project_name": None,
+    "assumed_team_size": 3,
+    "technologies_added": [],
+    "technologies_dropped": [],
+    "agreed_scope": None,
+}
 # The data a client gets for BODY, which asks for the medium level of detail.
 ESTIMATION = Estimation(**DRAFT).at("medium").model_dump(mode="json")
 # What the client reads for BODY: the same estimation, priced and laid out by the service.
@@ -99,17 +108,24 @@ def draft():
 def model(monkeypatch):
     """The model behind the service: streams `answers` in turn and repeats the last one.
 
-    An answer is a text, or an exception that breaks the stream halfway. `calls`
-    keeps what each call received.
+    An answer is a text, a function from the prompt to the text, or an exception
+    that breaks the stream halfway. `calls` keeps what each call received. The
+    questions about the facts of a project are answered from `facts`, and kept in
+    `fact_calls`.
     """
     state = SimpleNamespace(
-        calls=[], answers=[DRAFT_JSON], tokens=(800, 90), finish_reason="stop", pieces=3
+        calls=[], answers=[DRAFT_JSON], fact_calls=[], facts=[json.dumps(FACTS)], tokens=(800, 90), finish_reason="stop", pieces=3
     )
 
-    def fake_stream(model, system, messages, *, max_tokens, response_format=None):
-        turn = min(len(state.calls), len(state.answers) - 1)
-        state.calls.append({"model": model, "system": system, "messages": messages})
-        answer = state.answers[turn]
+    def fake_stream(model, system, messages, *, max_tokens, response_format=None, temperature=None):
+        about_facts = response_format is ProjectUpdate
+        calls, answers = (
+            (state.fact_calls, state.facts) if about_facts else (state.calls, state.answers)
+        )
+        answer = answers[min(len(calls), len(answers) - 1)]
+        calls.append({"model": model, "system": system, "messages": messages})
+        if callable(answer) and not isinstance(answer, Exception):
+            answer = answer(str(messages[-1]["content"]))
         text = DRAFT_JSON[:200] if isinstance(answer, Exception) else answer
         size = len(text) // state.pieces + 1
         yield from (text[start : start + size] for start in range(0, len(text), size))
@@ -156,6 +172,9 @@ def spending(monkeypatch):
     monkeypatch.setattr(settings, "redis_url", None)
     monkeypatch.setattr(settings, "moderation_model", None)
     monkeypatch.setattr(settings, "semantic_cache", "off")
+    monkeypatch.setattr(settings, "attachment_mode", "extract")
+    monkeypatch.setattr(settings, "memory_model", None)
+    monkeypatch.setattr(settings, "max_turns", 6)
     budget.get_spend_store.cache_clear()
     yield settings
     budget.get_spend_store.cache_clear()

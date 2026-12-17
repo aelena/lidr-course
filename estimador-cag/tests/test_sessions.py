@@ -1,0 +1,169 @@
+"""The state of a conversation: the window, the memory and the store. No model, no HTTP."""
+
+import pytest
+
+from app.sessions import (
+    ConversationHistory,
+    Document,
+    ProjectMetadata,
+    ProjectUpdate,
+    Session,
+    SessionBusyError,
+    SessionNotFoundError,
+    SessionStore,
+)
+
+NOTHING = {
+    "project_name": None,
+    "assumed_team_size": None,
+    "technologies_added": [],
+    "technologies_dropped": [],
+    "agreed_scope": None,
+}
+KNOWN = ProjectMetadata(
+    project_name="Alcotán",
+    assumed_team_size=3,
+    mentioned_technologies=["Flutter", "Stripe"],
+    agreed_scope="Reservas y pagos.",
+)
+
+
+def change(**fields) -> ProjectUpdate:
+    return ProjectUpdate(**{**NOTHING, **fields})
+
+
+# --- history -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("turns", [0, 1, 5, 6, 7, 20])
+def test_the_window_keeps_the_last_turns_and_always_the_system_prompt(turns):
+    history = ConversationHistory(6)
+    for n in range(turns):
+        history.append(f"q{n}", f"a{n}")
+
+    system, *messages = history.to_messages_list("SYSTEM")
+
+    assert system == {"role": "system", "content": "SYSTEM"}
+    assert [m["content"] for m in messages[::2]] == [f"q{n}" for n in range(turns)][-6:]
+    assert [m["role"] for m in messages] == ["user", "assistant"] * min(turns, 6)
+    assert (len(history), history.total) == (min(turns, 6), turns)
+
+
+def test_the_system_prompt_is_the_one_of_each_call():
+    history = ConversationHistory(1)
+    history.append("q", "a")
+
+    first, second = (history.to_messages_list(s) for s in ("before", "after"))
+
+    assert (first[0]["content"], second[0]["content"]) == ("before", "after")
+    assert first[1:] == second[1:]
+
+
+# --- memory ------------------------------------------------------------------------
+
+
+def test_the_memory_starts_empty():
+    assert ProjectMetadata().is_empty and not KNOWN.is_empty
+
+
+def test_a_turn_that_says_nothing_new_forgets_nothing():
+    assert KNOWN.updated(change()) == KNOWN
+
+
+def test_a_turn_rewrites_only_the_facts_it_changes():
+    after = KNOWN.updated(change(assumed_team_size=5, agreed_scope="Solo reservas."))
+
+    assert after == KNOWN.model_copy(update={"assumed_team_size": 5, "agreed_scope": "Solo reservas."})
+
+
+def test_technologies_are_added_without_repeating_them_and_can_be_dropped():
+    after = KNOWN.updated(
+        change(technologies_added=["flutter", " Redsys ", "", "redsys"], technologies_dropped=["STRIPE"])
+    )
+
+    assert after.mentioned_technologies == ["Flutter", "Redsys"]
+
+
+def test_a_technology_dropped_and_added_at_once_is_out():
+    after = KNOWN.updated(change(technologies_added=["Stripe"], technologies_dropped=["Stripe"]))
+
+    assert "Stripe" not in after.mentioned_technologies
+
+
+@pytest.mark.parametrize("nonsense", [{"project_name": "  "}, {"assumed_team_size": 0}, {"assumed_team_size": -2}, {"agreed_scope": ""}])
+def test_a_blank_or_impossible_fact_does_not_replace_a_good_one(nonsense):
+    assert KNOWN.updated(change(**nonsense)) == KNOWN
+
+
+def test_the_facts_have_a_size_limit():
+    """They travel in every system prompt."""
+    after = ProjectMetadata().updated(change(project_name="x" * 500, agreed_scope="y" * 5000))
+
+    assert (len(after.project_name), len(after.agreed_scope)) == (120, 2000)
+
+
+# --- the conversation and its store --------------------------------------------------
+
+
+class Clock:
+    now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock():
+    return Clock()
+
+
+@pytest.fixture
+def store(clock, monkeypatch, spending):
+    monkeypatch.setattr(spending, "session_ttl_seconds", 100)
+    return SessionStore(clock)
+
+
+def test_each_conversation_has_its_own_state(store):
+    one, other = store.create(), store.create()
+    one.history.append("q", "a")
+    one.documents["a.pdf"] = Document("a.pdf", "texto")
+
+    assert one.session_id != other.session_id
+    assert store.get(one.session_id) is one
+    assert other.is_blank and not one.is_blank
+
+
+def test_an_unknown_conversation_is_an_error(store):
+    with pytest.raises(SessionNotFoundError, match="nope"):
+        store.get("nope")
+
+
+def test_an_idle_conversation_expires_and_one_in_use_does_not(store, clock):
+    idle, used = store.create(), store.create()
+    clock.now = 60
+    store.get(used.session_id)
+    clock.now = 120
+
+    assert store.get(used.session_id) is used
+    with pytest.raises(SessionNotFoundError):
+        store.get(idle.session_id)
+    assert len(store) == 1
+
+
+def test_creating_conversations_clears_the_expired_ones(store, clock):
+    for _ in range(5):
+        store.create()
+    clock.now = 101
+
+    store.create()
+
+    assert len(store) == 1
+
+
+def test_a_conversation_answers_one_message_at_a_time():
+    session = Session(ConversationHistory(6))
+
+    with session.turn(), pytest.raises(SessionBusyError), session.turn():
+        pass
+    with session.turn():  # released, also after the error
+        pass

@@ -13,7 +13,8 @@ never names one. On top of it, this module adds:
   answered, its tokens, cost and latency.
 
 `stream` is the only call that writes; `complete` is the same call, drained.
-`embed` and `moderation` turn a text into a vector and into a list of flags.
+`embed` and `moderation` turn a text into a vector and into a list of flags;
+`upload_file` leaves a file where a later call can name it.
 """
 
 import time
@@ -33,8 +34,9 @@ log = structlog.get_logger()
 # No "Provider List: …" banners on stdout when a call fails: the failure is logged below.
 litellm.suppress_debug_info = True
 
-# One turn of a conversation: {"role": "user" | "assistant", "content": "..."}.
-Message = dict[str, str]
+# One message: {"role": "user" | "assistant", "content": "..."}. The content is a list of
+# parts when files travel with the text.
+Message = dict[str, Any]
 # Text deltas while the model writes; the Completion is the generator's return value.
 CompletionStream = Generator[str, None, "Completion"]
 
@@ -103,6 +105,10 @@ def targets_for(model: str) -> list[Target]:
     if fallback and not fallback.api_key:
         log.warning("fallback_without_api_key", model=fallback.model)
     return [primary, *([fallback] if fallback and fallback.api_key else [])]
+
+
+def _has_files(messages: Sequence[Message]) -> bool:
+    return any(isinstance(message["content"], list) for message in messages)
 
 
 # ---------------------------------------------------------------------------
@@ -228,6 +234,9 @@ def stream(
     """
     t0 = time.perf_counter()
     targets, error = targets_for(model), None
+    if _has_files(messages):  # a file only exists at the provider it was uploaded to
+        home = provider_of(targets[0].model)
+        targets = [target for target in targets if provider_of(target.model) == home]
     for target in targets:
         written = False
         try:
@@ -265,6 +274,30 @@ def complete(*args: Any, **kwargs: Any) -> Completion:
             next(deltas)
         except StopIteration as done:
             return done.value
+
+
+# The service keeps no list of what it uploads: the provider deletes it after a day.
+FILE_TTL_SECONDS = 86_400
+
+
+def upload_file(name: str, content: bytes, media_type: str) -> str:
+    """Leave a file in the Files API of the configured provider and return its identifier."""
+    settings = get_settings()
+    target = _target(settings.llm_model, settings.llm_provider)
+    try:
+        file = litellm.create_file(
+            file=(name, content, media_type),
+            purpose="user_data",
+            expires_after={"anchor": "created_at", "seconds": FILE_TTL_SECONDS},
+            custom_llm_provider=settings.llm_provider,
+            api_key=target.api_key,
+            timeout=settings.llm_timeout_seconds,
+        )
+    except Exception as failure:
+        log.warning("file_upload_failed", error_type=type(failure).__name__, error=str(failure))
+        raise LLMServiceError(f"The file '{name}' could not be uploaded: {failure}") from failure
+    log.info("file_uploaded", provider=settings.llm_provider, file_id=file.id, bytes=len(content))
+    return file.id
 
 
 def embed(text: str) -> tuple[list[float], float | None] | None:

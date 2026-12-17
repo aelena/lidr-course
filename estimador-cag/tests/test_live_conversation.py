@@ -1,0 +1,98 @@
+"""A conversation with a real model: does it keep the thread, the facts and the documents?
+Skipped unless RUN_LLM_EVAL=1: it needs the API key of `.env` and spends tokens."""
+
+import pytest
+
+from tests.conftest import RUN_LLM_EVAL
+from tests.files import docx, pdf, scan
+
+pytestmark = pytest.mark.skipif(not RUN_LLM_EVAL, reason="set RUN_LLM_EVAL=1 to call the LLM")
+
+URL = "/api/v1/sessions"
+PADEL = "Una app en Flutter para que los socios de un club de pádel reserven pista y paguen con Stripe."
+SPEC = "Especificación del proyecto Alcotán.\nLas facturas se envían cada noche a SAP Business One."
+
+
+@pytest.fixture
+def say(client):
+    session_id = client.post(URL).json()["session_id"]
+
+    def send(transcript: str, *files: tuple[str, bytes]) -> dict:
+        response = client.post(
+            f"{URL}/{session_id}/estimate",
+            data={"transcript": transcript, "project_type": "mobile_app"},
+            files=[("attachments", file) for file in files] or None,
+        )
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    return send
+
+
+def words_of(body: dict) -> str:
+    """Names and contents of the phases, which is what is estimated."""
+    return " ".join(f"{p['name']} {p['covers']}" for p in body["estimation"]["phases"]).casefold()
+
+
+def test_the_conversation_keeps_the_thread(say):
+    first = say(PADEL)
+    facts = first["session"]["project_metadata"]
+    assert facts["project_name"] is None  # nobody has named it yet
+    assert {"Flutter", "Stripe"} <= set(facts["mentioned_technologies"])
+
+    second = say("Os adjunto la especificación.", ("spec.pdf", pdf(SPEC)))
+    assert "sap" in words_of(second) and "sap" not in words_of(first)
+    assert second["estimation"]["total_hours"] > first["estimation"]["total_hours"]
+    assert "Alcotán" in second["session"]["project_metadata"]["project_name"]
+
+    third = say("Al final no habrá pagos: quitad Stripe.")
+    facts = third["session"]["project_metadata"]
+    assert "stripe" not in words_of(third) and "sap" in words_of(third)
+    assert "Stripe" not in facts["mentioned_technologies"] and "Flutter" in facts["mentioned_technologies"]
+    assert "Alcotán" in third["estimation"]["title"]
+
+
+def test_a_message_that_changes_nothing_leaves_the_hours_as_they_were(say):
+    before = say(PADEL)["estimation"]
+
+    assert say("Perfecto, gracias. Dejadlo así.")["estimation"]["total_hours"] == before["total_hours"]
+
+
+def test_the_name_is_remembered_once_its_turn_has_left_the_window(say, monkeypatch, spending, client):
+    monkeypatch.setattr(spending, "max_turns", 1)
+    session_id = client.post(URL).json()["session_id"]
+    for text in (f"Proyecto Alcotán. {PADEL}", "Añadid un panel web de administración.", "Y notificaciones push."):
+        body = client.post(f"{URL}/{session_id}/estimate", data={"transcript": text}).json()
+
+    assert body["session"]["turns_in_history"] == 1
+    assert "Alcotán" in body["estimation"]["title"]
+
+
+def test_a_table_of_a_word_document_counts(say):
+    table = [["Módulo", "Tecnología"], ["Acceso", "Keycloak"], ["Contabilidad", "SAP Business One"]]
+
+    body = say(f"{PADEL} Requisitos en el adjunto.", ("requisitos.docx", docx("Integraciones", table=table)))
+
+    assert "sap" in words_of(body) or "keycloak" in words_of(body)
+
+
+INVOICES = "Las facturas se envian\ncada noche a SAP Business One."
+
+
+@pytest.mark.parametrize(
+    ("model", "content"),
+    [
+        ("gpt-4o-mini", pdf(INVOICES)),
+        # gpt-4o-mini can transcribe a scan, but when it estimates it overlooks it (0 of 5).
+        ("gpt-4o", scan(INVOICES)),
+    ],
+    ids=["text", "scan"],
+)
+def test_in_upload_mode_the_model_reads_the_file(say, monkeypatch, spending, model, content):
+    monkeypatch.setattr(spending, "attachment_mode", "upload")
+    monkeypatch.setattr(spending, "llm_model", model)
+
+    body = say(f"{PADEL} Requisitos en el adjunto.", ("spec.pdf", content))
+
+    assert body["session"]["documents"][0]["route"] == "upload"
+    assert "sap" in words_of(body)

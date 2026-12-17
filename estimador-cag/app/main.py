@@ -5,7 +5,7 @@ from fastapi import FastAPI
 
 from app.config import configure_logging, get_settings
 from app.problems import install_problem_handlers
-from app.routers import estimations
+from app.routers import estimations, sessions
 
 
 @asynccontextmanager
@@ -36,6 +36,7 @@ app = FastAPI(
 )
 install_problem_handlers(app)
 app.include_router(estimations.router)
+app.include_router(sessions.router)
 
 
 @app.get("/health", tags=["health"], summary="Service status")

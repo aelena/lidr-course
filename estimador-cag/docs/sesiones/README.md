@@ -43,3 +43,4 @@ Reglas de la comparación:
 |---|---|---|
 | [03](sesion-03/criterios-de-aceptacion.md) | `estimador-sesion03` | Interfaz de chat en Streamlit y streaming |
 | [04](sesion-04/criterios-de-aceptacion.md) | `estimador-sesion04` | Formulario tipado, prompts en plantillas Jinja2 versionadas, salida estructurada, guardrails y cache semántica |
+| [05](sesion-05/criterios-de-aceptacion.md) | `estimador-sesion05` | Conversaciones con memoria, adjuntos PDF y Word |

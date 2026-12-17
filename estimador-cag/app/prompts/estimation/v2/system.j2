@@ -54,3 +54,7 @@ Say what each phase covers and list the assumptions per phase it rests on, at le
 </detail_level>
 
 {% include "examples.j2" %}
+{% if metadata is not none %}
+
+{% include "conversation.j2" %}
+{% endif %}

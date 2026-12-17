@@ -2,6 +2,23 @@
 {{ description }}
 </project_description>
 
+{% if documents %}
+Documentation of the project, attached by the client:
+
+{% for document in documents %}
+--- attachment: {{ document.name }} ---
+{% if document.file_id %}
+(Its pages are the file attached to this message. Read them, drawings included.)
+{% else %}
+{{ document.text }}
+{% if document.truncated %}
+(The document goes on, but the rest was not read. Say so in "caveat".)
+{% endif %}
+{% endif %}
+--- end of {{ document.name }} ---
+
+{% endfor %}
+{% endif %}
 {% if reference_projects %}
 <reference_projects>
 Finished projects that the client or the agency sees as similar to this one. Weigh them above the examples when you size the work.
@@ -13,4 +30,14 @@ Finished projects that the client or the agency sees as similar to this one. Wei
 
 {% endif %}
 Project type: {{ project_type | replace("_", " ") }}.
+{% if follow_up %}
+Estimate the whole project again, as it stands after this message. Every phase this message does not affect keeps its name and its hours.
+{% if metadata.project_name %}
+The project is called "{{ metadata.project_name }}": that is its "title", unless this message renames it.
+{% endif %}
+{% else %}
 Estimate this project.
+{% endif %}
+{% if documents %}
+The documents are part of what you estimate. Before answering, go through them and make sure that some phase covers each module, integration and requirement they bring, and names it.
+{% endif %}

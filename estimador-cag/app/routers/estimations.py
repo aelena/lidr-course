@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from enum import StrEnum
 
@@ -26,6 +26,7 @@ from app.schemas.estimation import (
 )
 from app.services import budget
 from app.services.llm_service import (
+    EstimationStream,
     Progress,
     generate_estimation,
     stream_estimation,
@@ -38,6 +39,26 @@ router = APIRouter(prefix="/api/v1", tags=["estimations"], responses=PROBLEM_RES
 # The versions found on disk when the API starts: one of them, or a 422.
 PromptVersion = StrEnum("PromptVersion", {version: version for version in prompt_versions()})
 DEFAULT_PROMPT = PromptVersion(DEFAULT_VERSION)
+
+
+def sse_events(
+    start: Callable[[], EstimationStream], path: str, summary: type[StreamSummary]
+) -> Iterator[ServerSentEvent]:
+    """Send a stream as events; `start` opens it here, so its own failures are events too."""
+    try:
+        stream = start()
+        for step in stream:
+            yield (
+                ServerSentEvent(event="progress", data=asdict(step))
+                if isinstance(step, Progress)
+                else ServerSentEvent(event="token", data=step)
+            )
+    except tuple(SERVICE_PROBLEMS) as exc:
+        log.warning("estimation_stream_error", error_type=type(exc).__name__, error=str(exc))
+        yield ServerSentEvent(event="error", data=SERVICE_PROBLEMS[type(exc)](exc, path))
+        return
+
+    yield ServerSentEvent(event="done", data=summary(**stream.result).model_dump(mode="json"))
 
 
 @router.get("/context", response_model=PromptContext)
@@ -116,18 +137,6 @@ def stream_estimation_events(
       daily budget is spent or the provider fails. The HTTP status is already 200 by then, so this event is
       how a failure is reported.
     """
-    try:
-        stream = stream_estimation(request, prompt_version)
-        for step in stream:
-            yield (
-                ServerSentEvent(event="progress", data=asdict(step))
-                if isinstance(step, Progress)
-                else ServerSentEvent(event="token", data=step)
-            )
-    except tuple(SERVICE_PROBLEMS) as exc:
-        log.warning("estimation_stream_error", error_type=type(exc).__name__, error=str(exc))
-        problem = SERVICE_PROBLEMS[type(exc)](exc, http_request.url.path)
-        yield ServerSentEvent(event="error", data=problem)
-        return
-
-    yield ServerSentEvent(event="done", data=StreamSummary(**stream.result).model_dump(mode="json"))
+    yield from sse_events(
+        lambda: stream_estimation(request, prompt_version), http_request.url.path, StreamSummary
+    )

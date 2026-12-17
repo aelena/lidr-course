@@ -38,6 +38,17 @@ class Settings(BaseSettings):
     # Similarity from which two descriptions are worth comparing; it does not decide a hit.
     semantic_cache_threshold: float = Field(default=0.80, ge=0, le=1)
     embedding_model: str = "text-embedding-3-small"
+    # Conversations: turns (message and answer) that travel in each call, and how long an
+    # idle one is kept. They live in memory: a restart forgets them.
+    max_turns: int = Field(default=6, ge=1)
+    session_ttl_seconds: int = Field(default=7200, gt=0)
+    # Model that writes down the facts of the project after each turn. None = LLM_MODEL.
+    memory_model: str | None = None
+    # "extract" reads the attachments here; "upload" sends PDFs to the provider's Files API.
+    attachment_mode: Literal["extract", "upload"] = "extract"
+    max_attachments: int = Field(default=5, ge=1)  # per conversation
+    max_attachment_mb: int = Field(default=10, ge=1)
+    max_attachment_chars: int = Field(default=60_000, ge=1)
     app_env: str = "development"
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "DEBUG"
     # Spending thresholds, global to the service; None switches a threshold off.
@@ -51,6 +62,7 @@ class Settings(BaseSettings):
         "llm_fallback_model",
         "moderation_model",
         "redis_url",
+        "memory_model",
         mode="before",
     )
     @classmethod

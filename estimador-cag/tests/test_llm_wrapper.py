@@ -199,3 +199,14 @@ def test_a_stream_that_breaks_halfway_is_not_continued_by_the_fallback(litellm_c
         _stream()
 
     assert [call["model"] for call in litellm_calls.calls] == ["openai/gpt-4o-mini"]
+
+
+def test_a_question_with_a_file_is_not_sent_to_another_provider(litellm_calls, fallback):
+    """The fallback could not open it: a file only exists where it was uploaded."""
+    litellm_calls.answers["openai/gpt-4o-mini"] = RuntimeError("down")
+    parts = [{"type": "text", "text": "Hola"}, {"type": "file", "file": {"file_id": "file-1"}}]
+
+    with pytest.raises(LLMServiceError):
+        next(llm_wrapper.stream("gpt-4o-mini", "Sistema", [{"role": "user", "content": parts}], max_tokens=5))
+
+    assert [call["model"] for call in litellm_calls.calls] == ["openai/gpt-4o-mini"]

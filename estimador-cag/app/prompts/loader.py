@@ -4,6 +4,7 @@ A prompt lives on disk as `app/prompts/<use case>/<version>/`:
 
     system.j2      what the model is told before the request
     user.j2        the block that wraps what the user sent
+    conversation.j2  what it is told besides within a conversation
     examples.j2    the few-shot examples, included by system.j2
     examples.json  the data of those examples, as `Example` (optional)
 
@@ -24,11 +25,12 @@ from pydantic import BaseModel, TypeAdapter
 
 from app.render import thousands
 from app.schemas.result import LIMITS, PROFILES, RATES, Example
+from app.sessions import Session
 
 log = structlog.get_logger()
 
 PROMPTS_DIR = Path(__file__).parent
-ESTIMATION = "estimation"
+ESTIMATION, PROJECT_FACTS = "estimation", "project_facts"
 DEFAULT_VERSION = "v1"
 ROLES = ("system", "user")
 _EXAMPLES = TypeAdapter(list[Example])
@@ -105,11 +107,22 @@ def render_prompt(use_case: str, version: str, context: dict[str, Any]) -> tuple
     return system, user
 
 
-def render_estimation_prompt(request: BaseModel, version: str = DEFAULT_VERSION) -> tuple[str, str]:
+def render_estimation_prompt(
+    request: BaseModel, version: str = DEFAULT_VERSION, session: Session | None = None
+) -> tuple[str, str]:
     """The system and user messages that ask the model for an estimation.
 
     The fields of the request are the variables of the templates, enums as
     their values. The system message depends only on the options of the
     request, never on the description, so it repeats from call to call.
+
+    In a conversation it ends with the facts of the project, and the documents
+    go with the user message. They come last so that all that repeats from call
+    to call is still one prefix, the part providers can cache.
     """
-    return render_prompt(ESTIMATION, version, request.model_dump(mode="json"))
+    conversation = {
+        "metadata": session and session.metadata,
+        "documents": [*session.documents.values()] if session else [],
+        "follow_up": bool(session and session.history.total),
+    }
+    return render_prompt(ESTIMATION, version, request.model_dump(mode="json") | conversation)

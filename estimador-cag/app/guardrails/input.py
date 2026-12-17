@@ -28,7 +28,7 @@ log = structlog.get_logger()
 # A tag of our own templates: closing <project_description> early would turn the
 # rest of the description into instructions.
 PROMPT_TAG = re.compile(
-    r"</?\s*(system|assistant|instructions?|prompt|project_description|reference_projects"
+    r"</?\s*(system|assistant|instructions?|prompt|project_description|reference_projects|project_metadata|conversation"
     r"|examples?|rates|rules|output_format|detail_level|project_type)\b[^>]*>",
     re.IGNORECASE,
 )
@@ -136,6 +136,16 @@ def mask(text: str) -> tuple[str, Counter[str]]:
 # --- the guards --------------------------------------------------------------------
 
 
+def clean_text(text: str) -> tuple[str, Counter[str]]:
+    """Refuse a text that gives orders to the model; mask the personal data of any other."""
+    if found := injection_in(text):
+        log.warning("guardrail_violation", reason="prompt_injection", fragment=found[:80])
+        raise GuardrailViolation(
+            "prompt_injection", f"The text reads as an instruction to the model: '{found[:80]}'."
+        )
+    return mask(text)
+
+
 def screen(request: EstimationRequest) -> tuple[EstimationRequest, dict[str, int]]:
     """Refuse a request that gives orders to the model; mask the personal data of the rest.
 
@@ -148,12 +158,7 @@ def screen(request: EstimationRequest) -> tuple[EstimationRequest, dict[str, int
         nonlocal masked
         if text is None:
             return None
-        if found := injection_in(text):
-            log.warning("guardrail_violation", reason="prompt_injection", fragment=found[:80])
-            raise GuardrailViolation(
-                "prompt_injection", f"The text reads as an instruction to the model: '{found[:80]}'."
-            )
-        text, kinds = mask(text)
+        text, kinds = clean_text(text)
         masked += kinds
         return text
 

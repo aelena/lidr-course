@@ -1,0 +1,50 @@
+# Sesión 05 · Criterios de aceptación
+
+Rama `estimador-sesion05`. Enunciado: [enunciado.md](enunciado.md). Referencia del curso: rama `session_5` (ejercicio resuelto) de `external/ai-engineering`, revisada el 2026-12-17.
+
+Estados: ✅ cumplido · ⏳ pendiente · 🎓 aplazado a la clase en vivo.
+
+## Del enunciado
+
+| ID | Criterio | Estado | Evidencia |
+|---|---|---|---|
+| E1 | `sessions.py` con `ConversationHistory`, `ProjectMetadata` y `Session`, en un diccionario en memoria del proceso; la volatilidad, justificada en el docstring | ✅ | `app/sessions.py`; `tests/test_sessions.py` |
+| E2 | `POST /sessions` crea una sesión y devuelve `{"session_id"}` (UUID v4) | ✅ | `test_a_conversation_starts_empty`. Bajo `/api/v1`, como el resto de la API |
+| E3 | `POST /sessions/{session_id}/estimate` acepta `multipart/form-data` (`transcript` y `attachments` opcional) y devuelve una estimación con el schema de siempre | ✅ | `app/routers/sessions.py`; `test_a_turn_returns_the_estimation_of_always_and_the_conversation`, `test_a_transcript_is_enough`, `test_the_form_is_validated_like_the_json` |
+| E4 | Adjuntos PDF y Word. **Decisión:** los dos caminos, con `ATTACHMENT_MODE`; por defecto B (`extract`) | ✅ | `app/attachments.py`; `tests/test_attachments.py`. Los dos comprobados contra OpenAI |
+| E5 | El system prompt lleva un bloque `<project_metadata>`, vacío en la primera llamada | ✅ | `conversation.j2`; `test_two_turns_update_the_facts_and_each_prompt_carries_those_before_it` |
+| E6 | Tras cada respuesta se actualiza `project_metadata`. **Decisión:** extractor con LLM | ✅ | `learn` en `app/services/conversation.py`, `app/prompts/project_facts/v1/`; `test_only_a_name_somebody_gave_becomes_the_name`, `test_facts_that_cannot_be_used_leave_the_memory_as_it_was` |
+| E7 | Ventana deslizante de `MAX_TURNS` (6, configurable) pares, sin perder nunca el system prompt, y `to_messages_list()` | ✅ | `test_the_window_keeps_the_last_turns_and_always_the_system_prompt`, `test_the_system_prompt_is_the_one_of_each_call` |
+| E8 | El cliente crea la sesión al cargar, admite texto y varios archivos, muestra `project_metadata` y tiene "Nueva conversación" | ⏳ | |
+| E9 | Tests con `httpx.AsyncClient`: dos turnos actualizan `project_metadata`; un PDF cambia la estimación; ocho turnos no superan `MAX_TURNS` | ✅ | `test_two_turns_update_the_facts_and_each_prompt_carries_those_before_it`, `test_what_a_pdf_says_changes_the_estimation`, `test_eight_turns_never_send_more_than_the_window` |
+| E10 | Coherencia entre turnos: el modelo no olvida el nombre del proyecto | ✅ | Con el modelo real, `tests/test_live_conversation.py`: `test_the_conversation_keeps_the_thread`, `test_the_name_is_remembered_once_its_turn_has_left_the_window` |
+| E11 | README: cómo se levanta, tests, qué camino de adjuntos y por qué, y cómo se extrae `project_metadata` | ✅ | Secciones Conversaciones, Cómo se extraen los hechos y Adjuntos |
+| E12 | Captura o GIF de una conversación de tres turnos con el panel de `project_metadata` visible | ⏳ | |
+
+## Acordados además
+
+| ID | Criterio | Estado | Evidencia |
+|---|---|---|---|
+| A1 | Más tests que los mínimos, con Playwright y CDP | ⏳ | |
+| A2 | Un minivídeo de la conversación, grabado por esos tests | ⏳ | |
+| A3 | Lo anterior no cambia: `/estimate` envía exactamente los mismos prompts | ✅ | `test_a_single_request_knows_nothing_of_conversations`; las 72 combinaciones comparadas byte a byte antes y después |
+
+## De la clase en vivo
+
+| ID | Criterio | Estado |
+|---|---|---|
+| V1 | Compresión de la memoria con anclas | 🎓 |
+| V2 | Tier dinámico derivado del contexto | 🎓 |
+| V3 | Patrón Actor-Critic-Boss | 🎓 |
+
+## Diferencias conscientes con la referencia
+
+- **Los documentos no van en el historial.** La referencia concatena el texto del adjunto al turno: viaja repetido mientras el turno está en la ventana y se olvida al salir. Aquí se guarda aparte, va una vez por llamada y no se pierde.
+- **El extractor escribe cambios.** El de la referencia devuelve la memoria y las tecnologías solo se acumulan, así que una descartada no se va nunca. Aquí puede quitarlas.
+- **El nombre del proyecto se comprueba.** Solo vale si alguien lo escribió y es corto; la referencia acepta lo que diga el modelo.
+- **Las caches siguen activas.** La referencia las apaga en las conversaciones. La exacta es segura, porque su clave cubre la conversación entera.
+- **Un turno que falla no deja rastro**, y dos turnos a la vez no se mezclan (`409`). La referencia no protege la sesión frente a peticiones simultáneas.
+- **Las conversaciones caducan.** En la referencia el diccionario crece hasta reiniciar.
+- **Adjuntos.** Se leen las tablas de Word; un PDF sin texto se rechaza con una explicación, en vez de ignorarse; un documento cortado se avisa al cliente y al modelo; los datos personales se ocultan.
+- **`to_messages_list(system)` recibe el system prompt** ya escrito, en lugar de generarlo: `sessions.py` no conoce las plantillas. El servicio se lo pasa al wrapper por separado, como en el resto del proyecto.
+- **Una transcripción puede tener 3 caracteres.** La referencia exige 20, y "sin pagos" es un turno legítimo.
