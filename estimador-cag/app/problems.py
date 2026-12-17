@@ -5,6 +5,7 @@ validation, from an HTTP error raised by the framework, from the LLM provider
 or from a bug.
 """
 
+from collections.abc import Callable
 from http import HTTPStatus
 from typing import Any
 
@@ -15,6 +16,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from app.guardrails import GuardrailViolation
 from app.services.budget import BudgetExceededError, seconds_until_reset
 from app.services.llm_service import LLMServiceError
 
@@ -25,6 +27,7 @@ PROBLEM_JSON = "application/problem+json"
 # Problem types of this API. They identify the kind of problem; they are not links.
 VALIDATION_ERROR = "urn:estimador-cag:problem:validation-error"
 LLM_PROVIDER_ERROR = "urn:estimador-cag:problem:llm-provider-error"
+GUARDRAIL_VIOLATION = "urn:estimador-cag:problem:guardrail-violation"
 BUDGET_EXCEEDED = "urn:estimador-cag:problem:budget-exceeded"
 GENERIC = "about:blank"  # RFC 9457: the problem has no meaning beyond its HTTP status
 
@@ -35,6 +38,10 @@ class ProblemDetails(BaseModel):
     status: int = Field(description="HTTP status code.")
     detail: str | None = Field(default=None, description="What went wrong this time.")
     instance: str | None = Field(default=None, description="Path of the request that failed.")
+    reason: str | None = Field(
+        default=None,
+        description="Guardrail problems only: `prompt_injection` or `moderation`.",
+    )
     errors: list[dict[str, str]] | None = Field(
         default=None,
         description=(
@@ -88,6 +95,26 @@ def budget_exceeded_problem(
     )
 
 
+def guardrail_problem(error: GuardrailViolation, instance: str | None = None) -> dict[str, Any]:
+    """The request is well formed but the service will not send it to the model, hence 400."""
+    return problem(
+        HTTPStatus.BAD_REQUEST,
+        type=GUARDRAIL_VIOLATION,
+        title="The request was refused by a guardrail",
+        detail=str(error),
+        instance=instance,
+        reason=error.reason,
+    )
+
+
+# The failures of the service itself, for whoever has to report one without a response.
+SERVICE_PROBLEMS: dict[type[Exception], Callable[..., dict[str, Any]]] = {
+    LLMServiceError: llm_provider_problem,
+    BudgetExceededError: budget_exceeded_problem,
+    GuardrailViolation: guardrail_problem,
+}
+
+
 def _response(body: dict[str, Any], headers: dict[str, str] | None = None) -> JSONResponse:
     return JSONResponse(body, status_code=body["status"], media_type=PROBLEM_JSON, headers=headers)
 
@@ -138,6 +165,11 @@ async def _budget_error(request: Request, error: BudgetExceededError) -> JSONRes
     )
 
 
+async def _guardrail_error(request: Request, error: GuardrailViolation) -> JSONResponse:
+    # Already logged where the guard refused it.
+    return _response(guardrail_problem(error, request.url.path))
+
+
 async def _unexpected_error(request: Request, error: Exception) -> JSONResponse:
     # The cause goes to the log, never to the client.
     log.error("unhandled_error", path=request.url.path, error_type=type(error).__name__)
@@ -155,6 +187,7 @@ def install_problem_handlers(app: FastAPI) -> None:
     app.add_exception_handler(StarletteHTTPException, _http_error)
     app.add_exception_handler(LLMServiceError, _llm_error)
     app.add_exception_handler(BudgetExceededError, _budget_error)
+    app.add_exception_handler(GuardrailViolation, _guardrail_error)
     app.add_exception_handler(Exception, _unexpected_error)
 
 
@@ -167,6 +200,7 @@ def _documented(description: str) -> dict[str, Any]:
 
 # For `APIRouter(responses=...)`, so the OpenAPI document shows the real error format.
 PROBLEM_RESPONSES: dict[int | str, dict[str, Any]] = {
+    400: _documented("A guardrail refused the request, or its body is not JSON."),
     422: _documented("The request body is not valid."),
     429: _documented("The daily budget has been reached and the service is set to block."),
     502: _documented("The LLM provider failed or returned no usable estimation."),

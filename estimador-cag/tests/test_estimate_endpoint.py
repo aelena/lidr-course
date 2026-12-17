@@ -4,14 +4,13 @@ import pytest
 
 from app.prompts.loader import render_estimation_prompt
 from app.routers import estimations
-from app.schemas.result import Estimation
 from app.services.llm_service import LLMServiceError
-from tests.conftest import ANSWER, BODY, DRAFT
+from tests.conftest import ANSWER, BODY, ESTIMATION
 
 URL = "/api/v1/estimate"
 RESULT = {
     "text": ANSWER,
-    "estimation": Estimation(**DRAFT).model_dump(mode="json"),
+    "estimation": ESTIMATION,
     "prompt_version": "v1",
     "model": "gpt-4o-mini",
     "provider": "openai",
@@ -22,6 +21,8 @@ RESULT = {
     "latency_ms": 850,
     "cost_usd": 0.000207,
     "cache_hit": False,
+    "masked": {},
+    "warnings": [],
 }
 
 

@@ -5,10 +5,9 @@ import json
 import pytest
 
 from app.prompts.loader import render_estimation_prompt
-from app.schemas.result import Estimation
 from app.services import llm_service
 from app.services.llm_service import LLMServiceError
-from tests.conftest import ANSWER, BODY, DRAFT
+from tests.conftest import ANSWER, BODY, ESTIMATION
 
 URL = "/api/v1/estimate/stream"
 
@@ -37,7 +36,7 @@ def test_streams_the_progress_the_estimation_and_its_metrics(client, model):
     assert token == ("token", ANSWER)
     assert last == "done"
     assert summary == {
-        "estimation": Estimation(**DRAFT).model_dump(mode="json"),
+        "estimation": ESTIMATION,
         "prompt_version": "v1",
         "model": "gpt-4o-mini",
         "provider": "openai",
@@ -48,6 +47,8 @@ def test_streams_the_progress_the_estimation_and_its_metrics(client, model):
         "latency_ms": summary["latency_ms"],
         "cost_usd": 0.000207,
         "cache_hit": False,
+        "masked": {},
+        "warnings": [],
         "first_token_ms": summary["first_token_ms"],
     }
     assert 0 <= summary["first_token_ms"] <= summary["latency_ms"]

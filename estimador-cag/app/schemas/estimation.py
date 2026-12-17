@@ -93,6 +93,17 @@ class CallMetrics(BaseModel):
             "request has no tokens and no cost."
         ),
     )
+    masked: dict[str, int] = Field(
+        default_factory=dict,
+        description=(
+            "Personal data found in the request and masked before the model saw it: "
+            "how much of each kind (`email`, `phone`, `iban`, `card`, `id`)."
+        ),
+    )
+    warnings: list[str] = Field(
+        default_factory=list,
+        description="What the estimation still does not meet after asking the model to correct it.",
+    )
 
 
 class EstimationResponse(CallMetrics):

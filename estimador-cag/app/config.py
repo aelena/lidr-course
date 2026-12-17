@@ -27,6 +27,8 @@ class Settings(BaseSettings):
     llm_retries: int = Field(default=2, ge=0)
     # Times the model is asked to correct an answer that does not hold up.
     llm_repairs: int = Field(default=2, ge=0)
+    # Moderation of what the user writes, with the OpenAI key. None = no moderation.
+    moderation_model: str | None = "omni-moderation-latest"
     # Redis holds the answer cache and the daily spend. None = no cache, spend in memory.
     redis_url: str | None = None
     cache_ttl_seconds: int = Field(default=86_400, gt=0)
@@ -38,7 +40,12 @@ class Settings(BaseSettings):
     cost_alert_usd: float | None = Field(default=None, ge=0)
 
     @field_validator(
-        "daily_budget_usd", "cost_alert_usd", "llm_fallback_model", "redis_url", mode="before"
+        "daily_budget_usd",
+        "cost_alert_usd",
+        "llm_fallback_model",
+        "moderation_model",
+        "redis_url",
+        mode="before",
     )
     @classmethod
     def blank_means_unset(cls, value: object) -> object:

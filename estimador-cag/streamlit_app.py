@@ -49,6 +49,18 @@ def usd(amount: float, decimals: int = 4) -> str:
     return f"{amount:.{decimals}f} USD".replace(".", ",")
 
 
+MASKED = {"email": "correos", "phone": "teléfonos", "iban": "cuentas", "card": "tarjetas", "id": "DNI/NIE"}
+
+
+def show_notes(call: dict[str, Any]) -> None:
+    """What the guards did to the request or could not get from the model."""
+    if call["masked"]:
+        found = ", ".join(f"{MASKED.get(kind, kind)} ({n})" for kind, n in call["masked"].items())
+        st.info(f"Se han ocultado datos personales antes de enviar la descripción al modelo: {found}.")
+    if call["warnings"]:
+        st.warning("La estimación no cumple del todo lo pedido. " + "; ".join(call["warnings"]))
+
+
 def progress_note(progress: dict[str, int]) -> str:
     """What the page says while the model writes: {"attempt": 1, "phases": 3}."""
     phases = progress["phases"]
@@ -217,6 +229,7 @@ if submitted:
         st.session_state.estimation = {"request": request, "choices": choices, "text": text.strip()}
         st.session_state.last_call = stream.result
         show_metrics(metrics_panel, context, stream.result)
+        show_notes(stream.result)
     status.empty()
     # The spend has changed if the model was called, and the prompt if the choices did.
     try:
@@ -226,3 +239,4 @@ if submitted:
         pass  # the panels keep what they had
 elif estimation:
     st.markdown(estimation["text"])
+    show_notes(st.session_state.last_call)

@@ -12,7 +12,8 @@ never names one. On top of it, this module adds:
 - **Trace.** Each call leaves one `llm_call` log event with the model that
   answered, its tokens, cost and latency.
 
-`stream` is the only call: whoever wants the answer in one piece drains it.
+`stream` is the only call that writes: whoever wants the answer in one piece
+drains it. `moderation` classifies a text.
 """
 
 import time
@@ -251,3 +252,25 @@ def stream(
         return _trace(completion, t0, asked=model, fallback=target is not targets[0])
     raise _all_failed(targets, error) from error
 
+
+def moderation(text: str) -> list[str]:
+    """The categories a moderation model flags in a text; none when it cannot be asked.
+
+    It fails open: the moderation of a provider that is down must not stop the service.
+    """
+    if not (model := get_settings().moderation_model):
+        return []
+    target = _target(model, "openai")
+    if not target.api_key:
+        return []
+    try:
+        response = litellm.moderation(
+            input=text, model=bare_name(target.model), api_key=target.api_key,
+            timeout=get_settings().llm_timeout_seconds,
+        )  # fmt: skip
+        categories = response.results[0].categories
+        found = categories if isinstance(categories, dict) else categories.model_dump()
+    except Exception as failure:
+        log.warning("moderation_failed", error_type=type(failure).__name__, error=str(failure))
+        return []
+    return [category for category, flagged in found.items() if flagged]

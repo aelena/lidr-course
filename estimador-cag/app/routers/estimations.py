@@ -7,7 +7,7 @@ from fastapi import APIRouter, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.config import get_settings
-from app.problems import PROBLEM_RESPONSES, budget_exceeded_problem, llm_provider_problem
+from app.problems import PROBLEM_RESPONSES, SERVICE_PROBLEMS
 from app.prompts.loader import (
     DEFAULT_VERSION,
     load_examples,
@@ -25,9 +25,7 @@ from app.schemas.estimation import (
     Usage,
 )
 from app.services import budget
-from app.services.budget import BudgetExceededError
 from app.services.llm_service import (
-    LLMServiceError,
     Progress,
     generate_estimation,
     stream_estimation,
@@ -92,8 +90,8 @@ def create_estimation(
 
     `estimation` is the estimation as data; `text`, the same in Markdown and in
     the requested layout. `prompt_version` picks the templates of the prompt.
-    Neither a provider failure nor a spent budget is caught here: they become
-    502 and 429 problem responses.
+    Nothing that goes wrong is caught here: a guardrail, a spent budget and a
+    provider failure become 400, 429 and 502 problem responses.
     """
     return EstimationResponse(**generate_estimation(request, prompt_version))
 
@@ -114,26 +112,22 @@ def stream_estimation_events(
       with the whole text: nothing is shown before it has been validated.
     - `done`: the fields of the `/estimate` response except `text`, plus
       `first_token_ms`. It is the last event of a successful stream.
-    - `error`: a problem object (RFC 9457) when the provider fails or the daily
-      budget is spent. The HTTP status is already 200 by then, so this event is
+    - `error`: a problem object (RFC 9457) when a guardrail refuses the request, the
+      daily budget is spent or the provider fails. The HTTP status is already 200 by then, so this event is
       how a failure is reported.
     """
-    stream = stream_estimation(request, prompt_version)
     try:
+        stream = stream_estimation(request, prompt_version)
         for step in stream:
             yield (
                 ServerSentEvent(event="progress", data=asdict(step))
                 if isinstance(step, Progress)
                 else ServerSentEvent(event="token", data=step)
             )
-    except LLMServiceError as exc:
-        log.error("estimation_stream_error", error=str(exc))
-        yield ServerSentEvent(event="error", data=llm_provider_problem(exc, http_request.url.path))
-        return
-    except BudgetExceededError as exc:
-        yield ServerSentEvent(
-            event="error", data=budget_exceeded_problem(exc, http_request.url.path)
-        )
+    except tuple(SERVICE_PROBLEMS) as exc:
+        log.warning("estimation_stream_error", error_type=type(exc).__name__, error=str(exc))
+        problem = SERVICE_PROBLEMS[type(exc)](exc, http_request.url.path)
+        yield ServerSentEvent(event="error", data=problem)
         return
 
     yield ServerSentEvent(event="done", data=StreamSummary(**stream.result).model_dump(mode="json"))

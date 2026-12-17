@@ -12,6 +12,7 @@ if not RUN_LLM_EVAL:
     os.environ["LLM_MODEL"] = "gpt-4o-mini"
     os.environ["LLM_FALLBACK_MODEL"] = ""
     os.environ["REDIS_URL"] = ""
+    os.environ["MODERATION_MODEL"] = ""
 
 import json
 from pathlib import Path
@@ -35,12 +36,13 @@ BODY = {
     "detail_level": "medium",
     "output_format": "phases_table",
 }
-# What the model writes: hours and profiles, never a cost or a total.
+# What the model writes: hours and profiles, never a cost or a total. It is as deep as
+# the detailed level asks, so it answers any request; the others leave part of it out.
 DRAFT = {
     "language": "es",
     "title": "App de Reservas del Club de Pádel",
     "phases": [
-        {"name": name, "covers": covers, "profile": profile, "hours": hours, "assumptions": []}
+        {"name": name, "covers": covers, "profile": profile, "hours": hours, "assumptions": ["Una sede."]}
         for name, covers, profile, hours in (
             ("Diseño UI/UX", "Pantallas de reserva y pago.", "design", 40),
             ("App móvil (iOS y Android)", "La app de los socios.", "development", 110),
@@ -51,11 +53,17 @@ DRAFT = {
     "team": "2 desarrolladores móviles + 1 desarrollador backend",
     "weeks_min": 8,
     "weeks_max": 10,
-    "risks": [],
+    "risks": [
+        {"risk": "Las tiendas rechazan la app.", "mitigation": "Enviarla dos semanas antes."},
+        {"risk": "La pasarela tarda en activarse.", "mitigation": "Pedirla al empezar."},
+        {"risk": "Dos socios reservan la misma pista.", "mitigation": "Bloquearla al pagar."},
+    ],
     "caveat": "No incluye la gestión de torneos.",
     "confidence_pct": 75,
 }
 DRAFT_JSON = json.dumps(DRAFT, ensure_ascii=False)
+# The data a client gets for BODY, which asks for the medium level of detail.
+ESTIMATION = Estimation(**DRAFT).at("medium").model_dump(mode="json")
 # What the client reads for BODY: the same estimation, priced and laid out by the service.
 ANSWER = """\
 ## Estimación: App de Reservas del Club de Pádel
@@ -143,6 +151,7 @@ def spending(monkeypatch):
     monkeypatch.setattr(settings, "cost_alert_usd", None)
     monkeypatch.setattr(settings, "llm_fallback_model", None)
     monkeypatch.setattr(settings, "redis_url", None)
+    monkeypatch.setattr(settings, "moderation_model", None)
     budget.get_spend_store.cache_clear()
     yield settings
     budget.get_spend_store.cache_clear()
