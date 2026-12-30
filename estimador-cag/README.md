@@ -25,6 +25,8 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 - Endpoint `POST /api/v1/estimate`, que devuelve la estimación de una vez, y `POST /api/v1/estimate/stream`, que la envía por Server-Sent Events.
 - Una sola capa de acceso a los modelos, sobre [LiteLLM](https://docs.litellm.ai/): cambiar de proveedor es cambiar la configuración, con reintentos, tiempo máximo y un modelo de respaldo que responde cuando el principal falla.
 - Cache de respuestas en Redis: una petición idéntica a otra ya contestada se responde al instante y sin coste; la misma petición con otras palabras se reconoce por su significado y cuesta una décima parte.
+- Cada turno en cifras: un único evento `turn_observed` en el log, y lo mismo en la respuesta, con lo enviado, lo que queda en la memoria, tokens, coste y latencia.
+- Prueba de carga con el modelo real y su [informe](evals/stress/REPORT.md): dónde empieza a romperse el diseño actual.
 - Coste en USD de cada llamada, calculado con los tokens que informa el proveedor, y gasto acumulado del día en `GET /api/v1/usage`, compartido en Redis entre procesos y reinicios.
 - Presupuesto diario global, que al agotarse bloquea las llamadas o solo avisa, según la configuración, y aviso en el log cuando una respuesta sale cara.
 - Errores en formato Problem Details (RFC 9457), iguales en todos los endpoints.
@@ -50,10 +52,10 @@ flowchart TB
     subgraph FASE2["FASE 2 · Inferencia — dinámico, una vez por petición"]
         direction LR
         U["<b>⑤ Petición del usuario</b><br/><i>app/schemas/estimation.py</i><br/>EstimationRequest<br/>description<br/><i>+ project_type, detail_level,<br/>output_format</i>"]
-        M["<b>⑥ llm_wrapper.stream()</b><br/><i>app/services/llm_wrapper.py</i><br/>messages = [<br/>role: system → ⟨ cache ⟩ + hechos<br/>…turnos anteriores…<br/>role: user → ⟨ user.j2 ⟩ + documentos<br/>]"]
+        M["<b>⑥ llm_wrapper.stream()</b><br/><i>app/services/llm_wrapper.py</i><br/>messages = [<br/>role: system → ⟨ cache ⟩ + hechos,<br/>anclas, resumen y audiencia<br/>…turnos anteriores…<br/>role: user → ⟨ user.j2 ⟩ + documentos<br/>]"]
         L["<b>⑦ Llamada al modelo</b><br/><i>LiteLLM → proveedor</i><br/>LLM_MODEL y, si falla,<br/>LLM_FALLBACK_MODEL<br/><i>solo si la pregunta<br/>no está en Redis</i>"]
         R["<b>⑧ Respuesta</b><br/>JSON validado → EstimationResponse<br/><i>estimation · text · métricas</i>"]
-        K["<b>⑨ Session</b> · solo en una conversación<br/><i>app/sessions.py</i><br/>historial · hechos del proyecto · documentos"]
+        K["<b>⑨ Session</b> · solo en una conversación<br/><i>app/sessions.py</i><br/>historial · anclas · resumen<br/>hechos del proyecto · documentos · audiencia"]
         U --> M
         M --> L
         L --> R
@@ -100,7 +102,7 @@ flowchart TB
 
     subgraph SERVICE["SERVICE LAYER"]
         direction LR
-        TURN["<i>app/services/conversation.py</i><br/><b>estimate_turn() · stream_turn() · learn()</b><br/><i>reúne lo recordado · estima · revisa, si se pide · apunta los hechos · resume</i>"]
+        TURN["<i>app/services/conversation.py</i><br/><b>estimate_turn() · stream_turn() · learn()</b><br/><i>reúne lo recordado · estima · revisa, si se pide · apunta los hechos · resume · log turn_observed</i>"]
         FILES["<i>app/attachments.py</i><br/><b>read_attachment()</b><br/><i>PDF y Word → texto, o subida al proveedor</i>"]
         LLM["<i>app/services/llm_service.py</i><br/><b>generate_estimation() · stream_estimation()</b><br/><i>prompt · cache · llamada · validación y correcciones · métricas</i>"]
         WRAPPER["<i>app/services/llm_wrapper.py</i><br/><b>stream() · complete() · upload_file()</b><br/><i>única puerta a los modelos: salida JSON · reintentos · timeout · modelo de respaldo · log llm_call</i>"]
@@ -111,10 +113,10 @@ flowchart TB
 
     subgraph PROMPTS["PROMPTS"]
         LOADER["<i>app/prompts/loader.py</i><br/><b>render_estimation_prompt(request, version)</b><br/><i>→ (system, user) · log prompt_rendered</i>"]
-        TEMPLATES["<i>app/prompts/estimation/v1/</i><br/>system.j2 ← examples.j2 ← examples.json<br/>system.j2 ← conversation.j2<br/>user.j2<br/><i>app/prompts/project_facts/v1/</i>"]
+        TEMPLATES["<i>app/prompts/estimation/v1/</i><br/>system.j2 ← examples.j2 ← examples.json<br/>system.j2 ← conversation.j2<br/>user.j2<br/><i>app/prompts/project_facts/v1/<br/>app/prompts/conversation_summary/v1/<br/>app/prompts/critic/v1/</i>"]
     end
 
-    MEMORY[("<b>SESSION</b> · en el proceso<br/><i>app/sessions.py</i><br/>historial · project_metadata · documentos<br/><i>caduca con SESSION_TTL_SECONDS</i>")]
+    MEMORY[("<b>SESSION</b> · en el proceso<br/><i>app/sessions.py</i><br/>historial · anclas · resumen<br/>project_metadata · documentos · audiencia<br/><i>caduca con SESSION_TTL_SECONDS</i>")]
     EXTERNAL["<b>EXTERNAL · LiteLLM → OpenAI / Anthropic / …</b><br/>LLM_MODEL<br/>LLM_FALLBACK_MODEL si el principal falla<br/><i>coste · latencia</i>"]
     REDIS[("<b>REDIS</b> · opcional<br/><i>app/services/cache.py · semantic_cache.py</i><br/>estimation:⟨hash⟩ → respuesta<br/>semantic:⟨hash⟩ → vectores y respuestas<br/>spend:⟨día⟩ → gasto")]
 
@@ -126,7 +128,7 @@ flowchart TB
     TURN --> GUARDS
     TURN <--> MEMORY
     TURN -- "system + historial + mensaje" --> LLM
-    TURN -- "¿qué hechos han cambiado?" --> WRAPPER
+    TURN -- "¿qué hechos han cambiado? · resumen · crítico" --> WRAPPER
     TURN --> LOADER
     ROUTER -. valida con .- SCHEMAS
     ROUTER --> LLM
@@ -152,7 +154,7 @@ flowchart TB
     class REDIS,MEMORY store
 ```
 
-Un turno de una [conversación](#conversaciones) recorre ese mismo camino, con dos paradas más: antes, se leen los adjuntos y se reúne lo que la sesión recuerda; después, se apuntan los hechos que han cambiado.
+Un turno de una [conversación](#conversaciones) recorre ese mismo camino, con más paradas: antes, se leen los adjuntos y se reúne lo que la sesión recuerda; después, se apuntan los hechos que han cambiado, se resume lo que sale de la ventana y se dejan las cifras del turno en el log. Con `review`, entre medias está además la [revisión crítica](#revisión-crítica).
 
 ```mermaid
 sequenceDiagram
@@ -168,7 +170,7 @@ sequenceDiagram
     T->>T: screen: inyección, datos personales
     T->>A: PDF / Word
     A-->>T: texto limpio (o file_id, en modo upload)
-    S-->>T: historial, hechos y documentos
+    S-->>T: historial, anclas, resumen, hechos y documentos
     T->>L: system + historial + mensaje
     L->>M: ¿en cache? si no, estimar y corregir
     M-->>L: JSON
@@ -176,8 +178,13 @@ sequenceDiagram
     T-->>C: texto (en streaming, ya se puede leer)
     T->>M: ¿qué hechos ha cambiado este turno?
     M-->>T: cambios
-    T->>S: añade el turno, los documentos y los hechos
-    T-->>C: estado de la conversación
+    opt algún turno ha salido de la ventana
+        T->>M: resumen anterior + turnos que salen
+        M-->>T: resumen nuevo
+    end
+    T->>S: añade el turno, los documentos, los hechos, las anclas y el resumen
+    T->>T: log turn_observed
+    T-->>C: estado de la conversación y cifras del turno
 ```
 
 ## Requisitos
@@ -461,16 +468,17 @@ La respuesta es la de `/estimate` más el estado de la conversación:
 Una conversación guarda tres cosas, separadas porque envejecen de forma distinta (`app/sessions.py`):
 
 ```mermaid
-flowchart LR
+flowchart TB
     subgraph S["Session · en la memoria del proceso"]
-        direction TB
+        direction LR
         H["<b>Historial</b><br/>los últimos MAX_TURNS turnos,<br/>palabra por palabra<br/><i>de los que salen quedan<br/>sus anclas y un resumen</i>"]
         P["<b>Memoria</b> · project_metadata<br/>nombre, equipo, tecnologías, alcance<br/><i>se reescribe en cada turno<br/>y no se olvida</i>"]
         D["<b>Documentos</b><br/>el texto de los adjuntos<br/><i>uno por nombre:<br/>la última versión gana</i>"]
     end
-    P -- "&lt;project_metadata&gt;" --> SY["<b>system</b><br/>instrucciones + ejemplos + hechos"]
+    P -- "&lt;project_metadata&gt;" --> SY["<b>system</b><br/>instrucciones + ejemplos + hechos<br/>+ anclas + resumen"]
     H -- "user / assistant" --> ME["<b>messages</b>"]
-    D -- "--- attachment: spec.pdf ---" --> US["<b>user</b><br/>mensaje nuevo + documentos"]
+    H -- "anclas y resumen" --> SY
+    D -- "texto, con su nombre" --> US["<b>user</b><br/>mensaje nuevo + documentos"]
     SY --> M["Modelo"]
     ME --> M
     US --> M
@@ -515,8 +523,9 @@ flowchart LR
     A["<b>SessionStore.turn</b><br/><i>impuro: reserva y<br/>entrega una foto</i>"] --> B["Session<br/><i>antes</i>"]
     B --> C["<b>modelo</b><br/><i>impuro: estima y<br/>extrae los hechos</i>"]
     B --> D
-    C --> D["<b>advance</b><br/><i>puro: historial, documentos<br/>y memoria nuevos</i>"]
-    D --> E["Session<br/><i>después</i>"]
+    C --> D["<b>advance</b><br/><i>puro: historial, anclas<br/>y memoria nuevos</i>"]
+    D --> G["<b>condense</b><br/><i>impuro: resume lo que<br/>sale de la ventana</i>"]
+    G --> E["Session<br/><i>después</i>"]
     E --> F["<b>SessionStore.save</b><br/><i>impuro: el último efecto</i>"]
 ```
 
@@ -931,8 +940,8 @@ app/prompts/
 flowchart LR
     R["<b>EstimationRequest</b><br/>description<br/>project_type<br/>detail_level<br/>output_format"] --> L["<b>render_estimation_prompt</b><br/><i>app/prompts/loader.py</i><br/>Jinja2 · StrictUndefined"]
     V["<b>estimation/v1/</b><br/>system.j2 ← examples.j2<br/>system.j2 ← conversation.j2<br/>user.j2<br/>examples.json"] --> L
-    C["<b>Session</b> · opcional<br/><i>hechos y documentos</i>"] -.-> L
-    L --> S["<b>system</b><br/><i>depende solo de las tres elecciones:<br/>se repite de llamada en llamada<br/>en una conversación, los hechos al final</i>"]
+    C["<b>Session</b> · opcional<br/><i>hechos, anclas, resumen,<br/>audiencia y documentos</i>"] -.-> L
+    L --> S["<b>system</b><br/><i>depende solo de las tres elecciones:<br/>se repite de llamada en llamada<br/>en una conversación, lo que<br/>se recuerda va al final</i>"]
     L --> U["<b>user</b><br/><i>la descripción, dentro de<br/>&lt;project_description&gt;,<br/>y los documentos</i>"]
     L -.-> G["log <b>prompt_rendered</b><br/><i>versión · huella de cada mensaje</i>"]
 ```
