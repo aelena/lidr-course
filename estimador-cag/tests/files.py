@@ -1,4 +1,4 @@
-"""The documents a client would attach, made on the spot."""
+"""Los documentos que adjuntaría un cliente, hechos sobre la marcha."""
 
 import io
 from collections.abc import Sequence
@@ -11,7 +11,7 @@ DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 
 
 def pdf(*pages: str, password: str | None = None) -> bytes:
-    """A PDF with one page per text; without texts, a blank page, as a scan looks to a reader."""
+    """Un PDF con una página por texto; sin textos, una en blanco, como se lee un escaneado."""
     document = FPDF()
     document.set_font("helvetica", size=12)
     for page in pages or ("",):
@@ -24,7 +24,7 @@ def pdf(*pages: str, password: str | None = None) -> bytes:
 
 
 def scan(text: str) -> bytes:
-    """A PDF whose text is a picture: only a model that looks at the page can read it."""
+    """Un PDF cuyo texto es una imagen: solo puede leerlo un modelo que mire la página."""
     from PIL import Image, ImageDraw, ImageFont
 
     picture = Image.new("RGB", (1200, 400), "white")
@@ -36,7 +36,7 @@ def scan(text: str) -> bytes:
 
 
 def docx(*paragraphs: str, table: Sequence[Sequence[str]] = (), after: str = "") -> bytes:
-    """A Word document: some paragraphs, a table and one more paragraph."""
+    """Un documento de Word: unos párrafos, una tabla y un párrafo más."""
     document = Document()
     for text in paragraphs:
         document.add_paragraph(text)

@@ -1106,6 +1106,8 @@ Las contribuciones son bienvenidas:
 3. Añade tests para el comportamiento nuevo y comprueba que `uv run pytest` pasa.
 4. Abre un pull request describiendo el cambio.
 
+El código sigue el patrón puro/impuro: las decisiones son funciones puras y los efectos (modelo, Redis, reloj, log) se quedan en el borde. Las docstrings y los comentarios van en español; los identificadores, los mensajes de error y todo lo que lee el modelo, en inglés. Como Pydantic manda al modelo la docstring de una clase como descripción de su schema, las que se usan de `response_format` llevan la suya aparte, en `model_config`.
+
 ## Licencia
 
 Este proyecto todavía no tiene una licencia definida. Hasta que se añada un archivo `LICENSE`, se aplican todos los derechos reservados.

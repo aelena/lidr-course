@@ -1,4 +1,4 @@
-"""How a user handles the page: by the texts they read, not by its HTML."""
+"""Cómo maneja la página un usuario: por los textos que lee, no por su HTML."""
 
 from playwright.sync_api import Locator, Page, expect
 
@@ -24,18 +24,18 @@ def submit(page: Page) -> None:
 
 
 def choose(page: Page, selectbox: str, option: str) -> None:
-    """Pick an option of a Streamlit selectbox by the texts a user reads."""
+    """Elegir una opción de un selectbox de Streamlit por los textos que lee un usuario."""
     page.get_by_role("combobox", name=selectbox).click()
     page.get_by_role("option", name=option, exact=True).click()
 
 
 def turns_are(page: Page, kept: int, of: int = 6) -> None:
-    """Wait until the conversation has a number of turns: the page is done with the last one."""
+    """Esperar a que la conversación tenga unos turnos: la página ha acabado con el último."""
     expect(sidebar(page).get_by_text(f"Historial: {kept} de {of} turnos.")).to_be_visible()
 
 
 def say(page: Page, text: str, *, turn: int, delay: float = 0) -> None:
-    """Send the message number `turn` and wait until its estimation and its facts are in."""
+    """Enviar el mensaje número `turn` y esperar a que estén su estimación y sus hechos."""
     box = message_box(page, FIRST if turn == 1 else NEXT)
     if delay:
         box.press_sequentially(text, delay=delay)

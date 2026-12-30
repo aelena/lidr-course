@@ -1,7 +1,7 @@
-"""The contract between a client and the service.
+"""El contrato entre un cliente y el servicio.
 
-A request is a project in the user's words and three bounded choices. The
-user describes; the prompt is written by the service, from these fields.
+Una petición es un proyecto con las palabras del usuario y tres opciones cerradas.
+El usuario describe; el prompt lo escribe el servicio a partir de estos campos.
 """
 
 from datetime import date
@@ -33,7 +33,7 @@ class OutputFormat(StrEnum):
     NARRATIVE = "narrative"
 
 
-# Surrounding whitespace is dropped before measuring: twenty spaces describe nothing.
+# Los espacios de los extremos se quitan antes de medir: veinte espacios no describen nada.
 Description = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)
 ]
@@ -44,7 +44,7 @@ Notes = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 
 
 class ReferenceProject(BaseModel):
-    """A finished project the client or the agency sees as similar to the one to estimate."""
+    """Un proyecto terminado que el cliente o la agencia ven parecido al que se estima."""
 
     name: Name
     hours: int = Field(gt=0, description="Hours it took.")
@@ -64,14 +64,14 @@ class EstimationRequest(BaseModel):
     )
 
 
-# A message of a conversation may be the minutes of a meeting, or just "no payments".
+# Un mensaje de una conversación puede ser el acta de una reunión o solo "sin pagos".
 Transcript = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=3, max_length=20_000)
 ]
 
 
 class TurnRequest(EstimationRequest):
-    """A message of a conversation, with the choices its estimation is written with."""
+    """Un mensaje de una conversación, con las opciones con las que se escribe su estimación."""
 
     description: Transcript = Field(
         description="What the client says now: the project, or what changes in it."
@@ -79,7 +79,7 @@ class TurnRequest(EstimationRequest):
 
 
 class CallMetrics(BaseModel):
-    """What a call to the model reports besides its text."""
+    """Lo que se informa de una llamada al modelo además de su texto."""
 
     prompt_version: str = Field(description="Version of the prompt that produced the estimation.")
     model: str = Field(description="The model that answered: the fallback, if it stepped in.")
@@ -137,14 +137,14 @@ class EstimationResponse(CallMetrics):
 
 
 class StreamSummary(CallMetrics):
-    """The data of the `done` event: the estimation as data and its metrics."""
+    """Los datos del evento `done`: la estimación como datos y sus métricas."""
 
     estimation: Estimation
     first_token_ms: int | None = Field(description="Time until the model started writing.")
 
 
 class AttachmentInfo(BaseModel):
-    """What was done with a file."""
+    """Lo que se hizo con un archivo."""
 
     name: str
     route: Literal["extract", "upload"] = Field(
@@ -159,7 +159,7 @@ class SessionCreated(BaseModel):
 
 
 class SessionState(SessionCreated):
-    """A conversation as the service remembers it."""
+    """Una conversación tal como la recuerda el servicio."""
 
     turns: int = Field(description="Messages answered so far.")
     turns_in_history: int = Field(description="Those that still travel to the model.")
@@ -178,11 +178,11 @@ class TurnOutcome(BaseModel):
 
 
 class TurnResponse(EstimationResponse, TurnOutcome):
-    """The estimation of a turn. Its cost includes extracting the facts."""
+    """La estimación de un turno. Su coste incluye extraer los hechos."""
 
 
 class TurnSummary(StreamSummary, TurnOutcome):
-    """The data of the `done` event of a turn."""
+    """Los datos del evento `done` de un turno."""
 
 
 class ContextExample(BaseModel):
@@ -193,7 +193,7 @@ class ContextExample(BaseModel):
 
 
 class PromptContext(BaseModel):
-    """What a request with these choices sends to the model before the description."""
+    """Lo que una petición con estas opciones envía al modelo antes de la descripción."""
 
     provider: str
     model: str
@@ -206,7 +206,7 @@ class PromptContext(BaseModel):
 
 
 class Usage(BaseModel):
-    """The day's spend of the service against its daily budget."""
+    """El gasto del día del servicio frente a su presupuesto diario."""
 
     day: date = Field(description="The UTC day the spend belongs to.")
     spent_usd: float = Field(description="Cost of the calls made so far today.")

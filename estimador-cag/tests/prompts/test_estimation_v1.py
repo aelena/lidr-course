@@ -1,4 +1,4 @@
-"""The estimation prompt, version 1: what the templates render, never what a model answers."""
+"""El prompt de estimación v1: lo que escriben las plantillas, no lo que responde un modelo."""
 
 import re
 from itertools import product
@@ -15,19 +15,19 @@ from tests.conftest import BODY
 
 DESCRIPTION = BODY["description"]
 
-# The instruction each choice adds to the system message, and no other choice does.
+# La instrucción que cada opción añade al system prompt, y que no añade ninguna otra.
 LAYOUT_KEYWORD = {layout: f'"{layout.value}" layout' for layout in OutputFormat}
 ASSUMPTIONS = "list the assumptions per phase"
 
 
 def block(text: str, tag: str) -> str:
-    """What a prompt holds between <tag> and </tag>."""
+    """Lo que contiene un prompt entre <tag> y </tag>."""
     return text.split(f"<{tag}>", 1)[1].split(f"</{tag}>", 1)[0]
 
 
 @pytest.fixture
 def system(make_request):
-    """Render the system message of a request built from the given fields."""
+    """Escribir el system prompt de una petición construida con los campos dados."""
     return lambda **fields: render_estimation_prompt(make_request(**fields), "v1")[0]
 
 
@@ -36,7 +36,7 @@ def user(make_request):
     return lambda **fields: render_estimation_prompt(make_request(**fields), "v1")[1]
 
 
-# --- the user message ----------------------------------------------------------
+# --- el mensaje del usuario ----------------------------------------------------
 
 
 def test_the_description_travels_verbatim_inside_its_block(user):
@@ -56,7 +56,7 @@ def test_a_description_is_never_read_as_a_template(user):
     assert description in user(description=description)
 
 
-# --- the system message: one block per choice ----------------------------------
+# --- el system prompt: un bloque por opción ------------------------------------
 
 
 @pytest.mark.parametrize("layout", OutputFormat)
@@ -115,7 +115,7 @@ def test_every_combination_of_choices_renders_clean(make_request, project_type, 
     assert all(block(system, tag).strip() for tag in ("project_type", "output_format", "detail_level"))
 
 
-# --- the examples ----------------------------------------------------------------
+# --- los ejemplos ----------------------------------------------------------------
 
 
 def test_the_system_message_includes_the_examples(system):
@@ -127,7 +127,7 @@ def test_the_system_message_includes_the_examples(system):
 
 
 def test_the_examples_are_the_json_the_model_must_return(system):
-    """Read back with the schema of an answer: what the prompt teaches is what is accepted."""
+    """Se releen con el esquema de una respuesta: lo que enseña el prompt es lo que se acepta."""
     written = re.findall(r"<estimation>\n(.*?)\n</estimation>", system(detail_level="detailed"), re.DOTALL)
 
     assert [Estimation.model_validate_json(text) for text in written] == [
@@ -153,7 +153,7 @@ def test_the_prompt_quotes_the_rates_the_service_charges(system):
     assert {profile: int(rate) for profile, rate in quoted} == RATES
 
 
-# --- the loader ------------------------------------------------------------------
+# --- el loader -------------------------------------------------------------------
 
 
 def test_v1_is_the_default_version(make_request):

@@ -1,4 +1,4 @@
-"""The cache by meaning: near is not the same, and only the same is served."""
+"""La cache por significado: parecido no es igual, y solo se sirve lo que es igual."""
 
 import json
 from types import SimpleNamespace
@@ -22,7 +22,7 @@ SAME = {"differences": [], "first_language": "es", "second_language": "es"}
 
 @pytest.fixture
 def meaning(spending, monkeypatch, redis, model):
-    """Turn the cache on, with embeddings from VECTORS and a model that gives `verdict`."""
+    """Activar la cache, con embeddings de VECTORS y un modelo que responde `verdict`."""
     state = SimpleNamespace(embedded=[], compared=[], verdict=SAME, fail=None)
 
     def fake_embed(text):
@@ -49,7 +49,7 @@ def ask(make_request):
     )
 
 
-# --- a hit ---------------------------------------------------------------------------
+# --- un acierto ----------------------------------------------------------------------
 
 
 def test_another_wording_of_the_same_project_is_not_estimated_again(meaning, model, ask):
@@ -83,7 +83,7 @@ def test_a_wording_once_recognised_is_an_exact_match_afterwards(meaning, ask):
     assert len(meaning.compared) == 1
 
 
-# --- near is not the same --------------------------------------------------------------
+# --- parecido no es igual --------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -138,7 +138,7 @@ def test_descriptions_are_only_compared_within_the_same_question(meaning, model,
     assert len(model.calls) == 2 and meaning.compared == []
 
 
-# --- how it is run ----------------------------------------------------------------------
+# --- cómo funciona ----------------------------------------------------------------------
 
 
 def test_observing_compares_but_serves_nothing(meaning, model, ask, spending, monkeypatch):
@@ -187,7 +187,7 @@ def test_a_redis_that_is_down_is_a_miss_not_an_error(meaning, ask, monkeypatch):
     assert ask()["text"] == ANSWER
 
 
-# --- the storage -------------------------------------------------------------------------
+# --- el almacén --------------------------------------------------------------------------
 
 
 def _store(n: int, bucket: str = "b") -> None:
@@ -216,7 +216,7 @@ def test_a_bucket_keeps_only_the_latest(redis, monkeypatch):
     assert redis.ttl("semantic:b") > 0
 
 
-# --- the wrapper calls it relies on --------------------------------------------------------
+# --- las llamadas del wrapper en las que se apoya ------------------------------------------
 
 
 def test_an_embedding_comes_with_its_cost(monkeypatch):

@@ -1,20 +1,26 @@
-"""The one door to the models: every call of the service goes through here.
+"""La única puerta a los modelos: todas las llamadas del servicio pasan por aquí.
 
-LiteLLM gives all providers the same interface, so the rest of the service
-never names one. On top of it, this module adds:
+LiteLLM da a todos los proveedores la misma interfaz, así que el resto del
+servicio nunca nombra a ninguno. Sobre ella, este módulo añade:
 
-- **Fallback.** A request for `LLM_MODEL` that keeps failing (after LiteLLM's
-  own retries, within the timeout) is sent to `LLM_FALLBACK_MODEL`. A model
-  chosen in the request has no fallback: whoever asks for a model gets that
-  model or an error.
-- **Structure.** With `response_format`, the provider is told to answer with the
-  JSON of a Pydantic model. Whether it did is for the caller to check.
-- **Trace.** Each call leaves one `llm_call` log event with the model that
-  answered, its tokens, cost and latency.
+- **Reserva.** Una petición a `LLM_MODEL` que sigue fallando (tras los
+  reintentos del propio LiteLLM y dentro del tiempo límite) se envía a
+  `LLM_FALLBACK_MODEL`. Cualquier otro modelo, como `MEMORY_MODEL`, no tiene
+  reserva: quien lo pide recibe ese modelo o un error.
+- **Estructura.** Con `response_format` se le indica al proveedor que responda
+  con el JSON de un modelo de Pydantic. Comprobar si lo ha hecho es cosa de quien
+  llama.
+- **Traza.** Cada llamada respondida deja en el log un evento `llm_call` con el
+  modelo que respondió, sus tokens, su coste y su latencia.
 
-`stream` is the only call that writes; `complete` is the same call, drained.
-`embed` and `moderation` turn a text into a vector and into a list of flags;
-`upload_file` leaves a file where a later call can name it.
+`stream` es la única llamada que escribe texto; `complete` es la misma, consumida
+hasta el final. `embed` y `moderation` convierten un texto en un vector y en una
+lista de avisos; `upload_file` deja un archivo donde una llamada posterior puede
+nombrarlo.
+
+Casi todo es borde impuro: red, reloj, log y configuración. Son puras las
+funciones pequeñas que dan forma a los datos: `bare_name`, `_has_files`,
+`_completion` y `_all_failed`.
 """
 
 import time
@@ -31,46 +37,49 @@ from app.services.costs import call_cost
 
 log = structlog.get_logger()
 
-# No "Provider List: …" banners on stdout when a call fails: the failure is logged below.
+# Sin los avisos "Provider List: …" en stdout cuando falla una llamada: el fallo va al log.
 litellm.suppress_debug_info = True
 
-# One message: {"role": "user" | "assistant", "content": "..."}. The content is a list of
-# parts when files travel with the text.
+# Un mensaje: {"role": "user" | "assistant", "content": "..."}. El contenido es una lista de
+# partes cuando con el texto viajan archivos.
 Message = dict[str, Any]
-# Text deltas while the model writes; the Completion is the generator's return value.
+# Fragmentos de texto mientras el modelo escribe; el generador devuelve al final la Completion.
 CompletionStream = Generator[str, None, "Completion"]
 
 
 @dataclass(frozen=True)
 class Completion:
-    """One answer of a model."""
+    """Una respuesta de un modelo."""
 
     text: str
     finish_reason: str
     input_tokens: int
     output_tokens: int
-    model: str | None = None  # the model that answered; None = the one that was asked
+    model: str | None = None  # el modelo que respondió; None = el que se pidió
 
 
 class LLMServiceError(Exception):
-    """The LLM provider failed or returned no usable estimation."""
+    """El proveedor del LLM ha fallado o no ha devuelto una estimación utilizable."""
 
 
 @dataclass(frozen=True)
 class Target:
-    """A model as LiteLLM names it ("openai/gpt-4o-mini") and the key that opens it."""
+    """Un modelo como lo nombra LiteLLM ("openai/gpt-4o-mini") y la clave que lo abre."""
 
     model: str
     api_key: str | None
 
 
 # ---------------------------------------------------------------------------
-# Who answers
+# Quién responde
 # ---------------------------------------------------------------------------
 
 
 def provider_of(model: str) -> str:
-    """The provider of a model: its prefix ("anthropic/…"), else guessed from its name."""
+    """El proveedor de un modelo: su prefijo ("anthropic/…") o, si no, el que sugiere su nombre.
+
+    Si el nombre tampoco dice nada, es el configurado en `LLM_PROVIDER`.
+    """
     prefix, _, name = model.rpartition("/")
     if prefix:
         return prefix
@@ -82,7 +91,7 @@ def provider_of(model: str) -> str:
 
 
 def bare_name(model: str) -> str:
-    """A model without its provider prefix, as the price table names it."""
+    """Un modelo sin el prefijo de su proveedor, como lo nombra la tabla de precios."""
     return model.rpartition("/")[2]
 
 
@@ -96,7 +105,11 @@ def _target(model: str, provider: str | None = None) -> Target:
 
 
 def targets_for(model: str) -> list[Target]:
-    """The models to try, in order: the fallback only backs the configured model."""
+    """Los modelos que se intentan, en orden.
+
+    El de reserva solo respalda al modelo configurado y, si no hay clave para él, se
+    deja fuera con un aviso en el log.
+    """
     settings = get_settings()
     if model != settings.llm_model:
         return [_target(model)]
@@ -112,7 +125,7 @@ def _has_files(messages: Sequence[Message]) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# What is sent
+# Lo que se envía
 # ---------------------------------------------------------------------------
 
 
@@ -133,7 +146,7 @@ def _request(
         "max_tokens": max_tokens,
         "timeout": settings.llm_timeout_seconds,
         "num_retries": settings.llm_retries,
-        # A parameter the model does not know is dropped instead of rejected.
+        # Un parámetro que el modelo no conoce se descarta en vez de rechazarse.
         "drop_params": True,
         **({"reasoning_effort": reasoning_effort} if reasoning_effort else {}),
         **({"response_format": response_format} if response_format else {}),
@@ -144,7 +157,7 @@ def _request(
 
 
 # ---------------------------------------------------------------------------
-# What comes back
+# Lo que vuelve
 # ---------------------------------------------------------------------------
 
 
@@ -159,7 +172,7 @@ def _completion(text: str, finish_reason: str | None, usage: Any, model: str) ->
 
 
 def _trace(completion: Completion, t0: float, *, asked: str, fallback: bool) -> Completion:
-    """Leave the record of a call and hand the completion on."""
+    """Dejar constancia de una llamada en el log y devolver la misma respuesta."""
     model = completion.model or asked
     log.info(
         "llm_call",
@@ -176,7 +189,10 @@ def _trace(completion: Completion, t0: float, *, asked: str, fallback: bool) -> 
 
 
 def completion_cost(completion: Completion, asked: str) -> float | None:
-    """Cost in USD of one answer; None for a model without a price."""
+    """El coste en USD de una respuesta; `None` si el modelo no tiene precio conocido.
+
+    `asked` es el modelo que se pidió: se usa cuando la respuesta no dice cuál la escribió.
+    """
     return call_cost(
         completion.model or bare_name(asked), completion.input_tokens, completion.output_tokens
     )
@@ -198,16 +214,16 @@ def _all_failed(targets: Sequence[Target], error: Exception | None) -> LLMServic
 
 
 # ---------------------------------------------------------------------------
-# The call
+# La llamada
 # ---------------------------------------------------------------------------
 
 
 def _deltas(chunks: Iterator[Any], model: str) -> CompletionStream:
-    """The text of a LiteLLM stream; its return value is the completion it adds up to."""
+    """El texto de un stream de LiteLLM; su valor de retorno es la respuesta completa que suma."""
     parts: list[str] = []
     finish_reason, usage = None, None
     for chunk in chunks:
-        usage = getattr(chunk, "usage", None) or usage  # arrives in a last chunk
+        usage = getattr(chunk, "usage", None) or usage  # llega en un último fragmento
         model = getattr(chunk, "model", None) or model
         for choice in chunk.choices:
             finish_reason = choice.finish_reason or finish_reason
@@ -227,14 +243,15 @@ def stream(
     response_format: type[BaseModel] | None = None,
     temperature: float | None = None,
 ) -> CompletionStream:
-    """Stream one system + conversation exchange.
+    """Un intercambio en streaming: el system prompt y la conversación.
 
-    The fallback only steps in while nothing has been written: half an answer
-    from one model is not continued by another.
+    Entrega el texto según llega y devuelve la `Completion`. El modelo de reserva solo
+    entra mientras no se haya escrito nada: media respuesta de un modelo no la
+    continúa otro. Si ninguno responde, `LLMServiceError`.
     """
     t0 = time.perf_counter()
     targets, error = targets_for(model), None
-    if _has_files(messages):  # a file only exists at the provider it was uploaded to
+    if _has_files(messages):  # un archivo solo existe en el proveedor al que se subió
         home = provider_of(targets[0].model)
         targets = [target for target in targets if provider_of(target.model) == home]
     for target in targets:
@@ -267,7 +284,7 @@ def stream(
 
 
 def complete(*args: Any, **kwargs: Any) -> Completion:
-    """The completion of a `stream` nobody needs to watch. Same arguments."""
+    """La respuesta de un `stream` que nadie necesita ver. Mismos argumentos."""
     deltas = stream(*args, **kwargs)
     while True:
         try:
@@ -276,12 +293,15 @@ def complete(*args: Any, **kwargs: Any) -> Completion:
             return done.value
 
 
-# The service keeps no list of what it uploads: the provider deletes it after a day.
+# El servicio no lleva la cuenta de lo que sube: el proveedor lo borra al cabo de un día.
 FILE_TTL_SECONDS = 86_400
 
 
 def upload_file(name: str, content: bytes, media_type: str) -> str:
-    """Leave a file in the Files API of the configured provider and return its identifier."""
+    """Dejar un archivo en la Files API del proveedor configurado y devolver su identificador.
+
+    Si no se puede subir, `LLMServiceError`.
+    """
     settings = get_settings()
     target = _target(settings.llm_model, settings.llm_provider)
     try:
@@ -301,7 +321,10 @@ def upload_file(name: str, content: bytes, media_type: str) -> str:
 
 
 def embed(text: str) -> tuple[list[float], float | None] | None:
-    """The vector of a text and its cost; None when the embedding model cannot be asked."""
+    """El vector de un texto y su coste; `None` si no se puede preguntar al modelo de embeddings.
+
+    No poder significa que falta la clave o que la llamada falla, lo que queda en el log.
+    """
     target = _target(model := get_settings().embedding_model)
     if not target.api_key:
         return None
@@ -317,9 +340,10 @@ def embed(text: str) -> tuple[list[float], float | None] | None:
 
 
 def moderation(text: str) -> list[str]:
-    """The categories a moderation model flags in a text; none when it cannot be asked.
+    """Las categorías que un modelo de moderación señala en un texto.
 
-    It fails open: the moderation of a provider that is down must not stop the service.
+    Ninguna si no se le puede preguntar. Falla en abierto: que la moderación de un
+    proveedor esté caída no debe detener el servicio.
     """
     if not (model := get_settings().moderation_model):
         return []

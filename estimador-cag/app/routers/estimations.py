@@ -37,7 +37,7 @@ log = structlog.get_logger()
 
 router = APIRouter(prefix="/api/v1", tags=["estimations"], responses=PROBLEM_RESPONSES)
 
-# The versions found on disk when the API starts: one of them, or a 422.
+# Las versiones que hay en disco al arrancar la API: una de ellas, o un 422.
 PromptVersion = StrEnum("PromptVersion", {version: version for version in prompt_versions()})
 DEFAULT_PROMPT = PromptVersion(DEFAULT_VERSION)
 
@@ -45,7 +45,11 @@ DEFAULT_PROMPT = PromptVersion(DEFAULT_VERSION)
 def sse_events(
     start: Callable[[], EstimationStream], path: str, summary: type[StreamSummary]
 ) -> Iterator[ServerSentEvent]:
-    """Send a stream as events; `start` opens it here, so its own failures are events too."""
+    """Enviar un stream como eventos SSE.
+
+    `start` lo abre aquí dentro, así que un fallo al abrirlo también es un evento.
+    `summary` es el schema con el que viaja el evento `done`.
+    """
     try:
         stream = start()
         for step in stream:
@@ -70,13 +74,13 @@ def read_prompt_context(
     prompt_version: PromptVersion = DEFAULT_PROMPT,
     session_id: str | None = None,
 ) -> PromptContext:
-    """Show the system message a request with these choices sends, and its examples.
+    """Enseñar el mensaje de sistema que envía una petición con estas opciones, y sus ejemplos.
 
-    With `session_id`, that of the next message of the conversation: it ends with
-    the facts of the project known so far.
+    Con `session_id`, el del próximo mensaje de esa conversación: termina con los
+    hechos del proyecto que se conocen hasta ahora.
 
-    Read-only: it lets a client display the prompt without importing the service.
-    The system message never holds the description, so none is needed here.
+    Es de solo lectura: permite que un cliente muestre el prompt sin importar el
+    servicio. El mensaje de sistema nunca lleva la descripción, así que no se pide.
     """
     settings = get_settings()
     choices = EstimationRequest.model_construct(
@@ -102,9 +106,9 @@ def read_prompt_context(
 
 @router.get("/usage", response_model=Usage)
 def read_usage() -> Usage:
-    """Show what the service has spent today (UTC) and what is left of the daily budget.
+    """Enseñar lo que el servicio ha gastado hoy (UTC) y lo que queda del presupuesto diario.
 
-    Read-only: the thresholds are set in the configuration, never per request.
+    Es de solo lectura: los umbrales se fijan en la configuración, nunca por petición.
     """
     return Usage(**budget.usage())
 
@@ -113,12 +117,12 @@ def read_usage() -> Usage:
 def create_estimation(
     request: EstimationRequest, prompt_version: PromptVersion = DEFAULT_PROMPT
 ) -> EstimationResponse:
-    """Estimate the project a request describes.
+    """Estimar el proyecto que describe una petición.
 
-    `estimation` is the estimation as data; `text`, the same in Markdown and in
-    the requested layout. `prompt_version` picks the templates of the prompt.
-    Nothing that goes wrong is caught here: a guardrail, a spent budget and a
-    provider failure become 400, 429 and 502 problem responses.
+    `estimation` es la estimación como datos; `text`, la misma en Markdown y con el
+    formato pedido. `prompt_version` elige las plantillas del prompt. Aquí no se captura
+    ningún fallo: un guardrail, un presupuesto agotado y un error del proveedor se
+    convierten en respuestas de problema 400, 429 y 502.
     """
     return EstimationResponse(**generate_estimation(request, prompt_version))
 
@@ -129,19 +133,19 @@ def stream_estimation_events(
     http_request: Request,
     prompt_version: PromptVersion = DEFAULT_PROMPT,
 ) -> Iterator[ServerSentEvent]:
-    """Stream the estimation of a request as Server-Sent Events.
+    """Enviar la estimación de una petición como Server-Sent Events.
 
-    The data of every event is JSON:
+    Los datos de cada evento son JSON:
 
-    - `progress`: `attempt` and `phases`, how many phases the model has written so
-      far. `attempt` goes up when an answer is rejected and the model corrects it.
-    - `token`: a string with the next piece of the estimation. Today there is one,
-      with the whole text: nothing is shown before it has been validated.
-    - `done`: the fields of the `/estimate` response except `text`, plus
-      `first_token_ms`. It is the last event of a successful stream.
-    - `error`: a problem object (RFC 9457) when a guardrail refuses the request, the
-      daily budget is spent or the provider fails. The HTTP status is already 200 by then, so this event is
-      how a failure is reported.
+    - `progress`: `attempt` y `phases`, cuántas fases lleva escritas el modelo.
+      `attempt` sube cuando se rechaza una respuesta y el modelo la corrige.
+    - `token`: una cadena con el siguiente trozo de la estimación. Hoy hay uno solo, con
+      todo el texto: no se enseña nada antes de validarlo.
+    - `done`: los campos de la respuesta de `/estimate` menos `text`, más
+      `first_token_ms`. Es el último evento de un stream que termina bien.
+    - `error`: un objeto de problema (RFC 9457) cuando un guardrail rechaza la petición,
+      se agota el presupuesto diario o falla el proveedor. Para entonces el estado HTTP
+      ya es 200, así que un fallo se comunica con este evento.
     """
     yield from sse_events(
         lambda: stream_estimation(request, prompt_version), http_request.url.path, StreamSummary

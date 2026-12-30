@@ -1,4 +1,4 @@
-"""Holding the model to the contract: an answer that does not fit is sent back to it."""
+"""Hacer que el modelo cumpla el contrato: una respuesta que no encaja se le devuelve."""
 
 import json
 
@@ -9,7 +9,7 @@ from app.services.llm_service import LLMServiceError, Progress, generate_estimat
 from tests.conftest import ANSWER, BODY, DRAFT, DRAFT_JSON
 
 BROKEN = json.dumps({**DRAFT, "title": "", "weeks_min": "pronto"})
-CALL_COST = 0.000174  # 800 input and 90 output tokens of gpt-4o-mini
+CALL_COST = 0.000174  # 800 tokens de entrada y 90 de salida de gpt-4o-mini
 
 
 def test_a_good_answer_is_asked_for_once(model, make_request):

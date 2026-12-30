@@ -1,4 +1,4 @@
-"""Every error response is a Problem Details object (RFC 9457)."""
+"""Toda respuesta de error es un objeto Problem Details (RFC 9457)."""
 
 import pytest
 from fastapi.testclient import TestClient

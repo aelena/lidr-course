@@ -1,4 +1,4 @@
-"""The Markdown of an estimation: written by the service, so it can be checked to the letter."""
+"""El Markdown de una estimación: lo escribe el servicio, así que se comprueba letra por letra."""
 
 import re
 from itertools import product

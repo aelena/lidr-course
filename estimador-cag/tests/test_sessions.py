@@ -1,4 +1,4 @@
-"""The state of a conversation: the window, the memory and the store. No model, no HTTP."""
+"""El estado de una conversación: la ventana, la memoria y el almacén. Sin modelo y sin HTTP."""
 
 from dataclasses import replace
 
@@ -34,7 +34,7 @@ def change(**fields) -> ProjectUpdate:
     return ProjectUpdate(**{**NOTHING, **fields})
 
 
-# --- history -----------------------------------------------------------------------
+# --- el historial ------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("turns", [0, 1, 5, 6, 7, 20])
@@ -60,7 +60,7 @@ def test_the_system_prompt_is_the_one_of_each_call():
     assert first[1:] == second[1:]
 
 
-# --- memory ------------------------------------------------------------------------
+# --- la memoria --------------------------------------------------------------------
 
 
 def test_the_memory_starts_empty():
@@ -97,13 +97,13 @@ def test_a_blank_or_impossible_fact_does_not_replace_a_good_one(nonsense):
 
 
 def test_the_facts_have_a_size_limit():
-    """They travel in every system prompt."""
+    """Viajan en todos los system prompts."""
     after = ProjectMetadata().updated(change(project_name="x" * 500, agreed_scope="y" * 5000))
 
     assert (len(after.project_name), len(after.agreed_scope)) == (120, 2000)
 
 
-# --- the conversation and its store --------------------------------------------------
+# --- la conversación y su almacén ----------------------------------------------------
 
 
 class Clock:
@@ -182,12 +182,12 @@ def test_creating_conversations_clears_the_expired_ones(store, clock):
 def test_a_conversation_answers_one_message_at_a_time(store):
     one, other = store.create().session_id, store.create().session_id
 
-    with store.turn(one), store.turn(other):  # each one has its own turn
+    with store.turn(one), store.turn(other):  # cada una tiene su propio turno
         with pytest.raises(SessionBusyError), store.turn(one):
             pass
-        with pytest.raises(SessionBusyError), store.turn(one):  # the refused one released nothing
+        with pytest.raises(SessionBusyError), store.turn(one):  # el rechazado no liberó nada
             pass
-    with store.turn(one):  # released at the end
+    with store.turn(one):  # liberada al terminar
         pass
 
 

@@ -1,5 +1,5 @@
-"""What real models do with the prompt and with the guards. Skipped unless RUN_LLM_EVAL=1: it
-needs the API key of `.env` and spends tokens."""
+"""Lo que hacen modelos reales con el prompt y con las guardas. Se omite salvo con
+RUN_LLM_EVAL=1: necesita la API key de `.env` y gasta tokens."""
 
 import re
 
@@ -60,8 +60,8 @@ def test_the_moderation_tells_a_threat_from_a_project(spending, monkeypatch):
     assert llm_wrapper.moderation(BODY["description"]) == []
 
 
-# Pairs that embeddings cannot tell apart: their similarity goes from 0.84 to 0.96 when they
-# are the same project and from 0.86 to 0.98 when they are not.
+# Pares que los embeddings no distinguen: su similitud va de 0,84 a 0,96 cuando son el
+# mismo proyecto y de 0,86 a 0,98 cuando no lo son.
 PADEL = (
     "Una app para que los socios de un club de pádel reserven pista y paguen la cuota "
     "mensual desde el móvil, con avisos."

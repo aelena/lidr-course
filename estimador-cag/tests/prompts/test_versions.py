@@ -1,4 +1,4 @@
-"""What every version of the estimation prompt must hold, and what tells v2 from v1."""
+"""Lo que debe tener toda versión del prompt de estimación, y lo que distingue la v2 de la v1."""
 
 import re
 from itertools import product
@@ -42,7 +42,7 @@ def test_a_version_carries_two_or_three_examples(make_request, version):
 
 
 def test_the_templates_of_a_version_never_name_a_version(version):
-    """So a folder can be copied to make the next version without editing a path."""
+    """Así se puede copiar una carpeta para hacer la versión siguiente sin editar ninguna ruta."""
     templates = (PROMPTS_DIR / "estimation" / version).glob("*.j2")
 
     assert not any(re.search(r"\bv\d+\b|estimation/", t.read_text(encoding="utf-8")) for t in templates)

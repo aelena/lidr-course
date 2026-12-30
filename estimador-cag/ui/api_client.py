@@ -1,9 +1,9 @@
-"""HTTP client of the estimator API, for the form interface.
+"""Cliente HTTP de la API del estimador, para la interfaz del formulario.
 
-The interface never talks to the LLM: every call goes through the API, so
-whatever the API adds (provider fallback, cache, cost tracking) applies to the
-form too. This module knows the API only through HTTP; it imports nothing
-from `app`.
+La interfaz nunca habla con el LLM: todas las llamadas pasan por la API, así que
+lo que la API añade (proveedor de respaldo, cache, control del coste) vale también
+para el formulario. Este módulo solo conoce la API por HTTP; no importa nada de
+`app`.
 """
 
 import json
@@ -12,15 +12,15 @@ from typing import Any
 
 import httpx
 
-# 127.0.0.1, not localhost: on Windows localhost tries IPv6 first and costs ~2 s per connection.
+# 127.0.0.1 y no localhost: en Windows localhost prueba antes IPv6 y cuesta ~2 s por conexión.
 DEFAULT_BASE_URL = "http://127.0.0.1:8000"
 
 CONTEXT_PATH = "/api/v1/context"
 USAGE_PATH = "/api/v1/usage"
 SESSIONS_PATH = "/api/v1/sessions"
 
-# The contract of a message, as the API defines it (`app/schemas/estimation.py`):
-# the values travel in the form data; the labels are what the page shows.
+# El contrato de un mensaje, como lo define la API (`app/schemas/estimation.py`):
+# los valores viajan en los datos del formulario; las etiquetas son lo que enseña la página.
 PROJECT_TYPES = {
     "web_saas": "Producto web (SaaS)",
     "mobile_app": "App móvil",
@@ -35,16 +35,16 @@ OUTPUT_FORMATS = {
 }
 TRANSCRIPT_LENGTH = (3, 20_000)
 ATTACHMENT_TYPES = ["pdf", "docx"]
-ATTACHMENT_MB = 10  # the default of MAX_ATTACHMENT_MB; the API has the last word
+ATTACHMENT_MB = 10  # el valor por defecto de MAX_ATTACHMENT_MB; la última palabra es de la API
 
-# A file to attach: its name and its content.
+# Un archivo que adjuntar: su nombre y su contenido.
 Attachment = tuple[str, bytes]
 
 
 class ApiError(Exception):
-    """The API could not be reached or reported a problem; the message is for the user.
+    """No se pudo llegar a la API o esta informó de un problema; el mensaje es para el usuario.
 
-    `status` is that of the problem; None when there was no answer.
+    `status` es el del problema; `None` cuando no hubo respuesta.
     """
 
     def __init__(self, message: str, status: int | None = None) -> None:
@@ -53,12 +53,12 @@ class ApiError(Exception):
 
 
 def http_client(base_url: str = DEFAULT_BASE_URL) -> httpx.Client:
-    # An estimation takes several seconds, but a server that is down should fail fast.
+    # Una estimación tarda varios segundos, pero un servidor caído debe fallar enseguida.
     return httpx.Client(base_url=base_url, timeout=httpx.Timeout(120.0, connect=5.0))
 
 
 def describe_problem(problem: dict[str, Any]) -> str:
-    """One line from a Problem Details object (RFC 9457)."""
+    """Una línea a partir de un objeto Problem Details (RFC 9457)."""
     fields = "; ".join(
         f"{error.get('pointer', '')}: {error.get('detail', '')}"
         for error in problem.get("errors", [])
@@ -94,49 +94,49 @@ def _call(client: httpx.Client, method: str, path: str, **params: str) -> dict[s
 
 
 def fetch_context(client: httpx.Client, **choices: str) -> dict[str, Any]:
-    """The system message, its examples and the model of a request with these choices.
+    """El system prompt, sus ejemplos y el modelo de una petición con estas opciones.
 
-    Without choices, those of the API's default request. `prompt_version` is one more,
-    and `session_id` makes it the system message of the next turn of a conversation.
+    Sin opciones, los de la petición por defecto de la API. `prompt_version` es una más,
+    y con `session_id` es el system prompt del próximo turno de una conversación.
     """
     return _call(client, "GET", CONTEXT_PATH, **choices)
 
 
 def fetch_usage(client: httpx.Client) -> dict[str, Any]:
-    """What the API has spent today (UTC) and its daily budget, if it has one."""
+    """Lo que la API ha gastado hoy (UTC) y su presupuesto diario, si lo tiene."""
     return _call(client, "GET", USAGE_PATH)
 
 
 def create_session(client: httpx.Client) -> str:
-    """Start a conversation and return its identifier."""
+    """Empezar una conversación y devolver su identificador."""
     return _call(client, "POST", SESSIONS_PATH)["session_id"]
 
 
 def fetch_session(client: httpx.Client, session_id: str) -> dict[str, Any]:
-    """What the API remembers of a conversation. A 404 `ApiError` if it no longer does."""
+    """Lo que la API recuerda de una conversación. Un `ApiError` 404 si ya no la recuerda."""
     return _call(client, "GET", f"{SESSIONS_PATH}/{session_id}")
 
 
 def _sse_events(lines: Iterator[str]) -> Iterator[tuple[str, Any]]:
-    """Yield (event, decoded JSON data) for each Server-Sent Event."""
+    """Entregar (evento, datos JSON ya decodificados) por cada Server-Sent Event."""
     event, data = "message", []
     for line in lines:
         if line.startswith("event:"):
             event = line[6:].strip()
         elif line.startswith("data:"):
             data.append(line[5:].removeprefix(" "))
-        elif not line and data:  # a blank line ends the event
+        elif not line and data:  # una línea en blanco termina el evento
             yield event, json.loads("\n".join(data))
             event, data = "message", []
 
 
 class EstimationStream:
-    """The estimation of one message of a conversation, as the API streams it.
+    """La estimación de un mensaje de una conversación, en streaming desde la API.
 
-    `on_progress` gets how far the model is (`attempt`, `phases`) until the text
-    arrives. Once iterated to the end, `result` holds the estimation as data, the
-    metrics of the call and the conversation after it. Nothing is sent until
-    iteration starts.
+    `on_progress` recibe por dónde va el modelo (`attempt`, `phases`) hasta que llega
+    el texto. Una vez iterado hasta el final, `result` tiene la estimación como datos,
+    las métricas de la llamada y la conversación después de ella. No se envía nada
+    hasta que empieza la iteración.
     """
 
     def __init__(
@@ -153,7 +153,7 @@ class EstimationStream:
         self._path = f"{SESSIONS_PATH}/{session_id}/estimate/stream"
         self._data = {"transcript": transcript, **choices}
         self._files = [("attachments", file) for file in files]
-        # None leaves the choice to the API: its default version.
+        # None deja la elección a la API: su versión por defecto.
         self._params = {"prompt_version": prompt_version} if prompt_version else {}
         self.result: dict[str, Any] | None = None
 

@@ -1,4 +1,4 @@
-"""Conversations through the API, with httpx.AsyncClient; only the model is a double."""
+"""Las conversaciones a través de la API, con httpx.AsyncClient; solo el modelo es un doble."""
 
 import asyncio
 import json
@@ -35,7 +35,7 @@ async def api():
 
 @pytest.fixture
 async def say(api):
-    """Send messages to one conversation. Returns the response; `say.id` is the conversation."""
+    """Enviar mensajes a una conversación. Devuelve la respuesta; `say.id` es la conversación."""
     session_id = (await api.post(URL)).json()["session_id"]
 
     async def send(transcript: str = PADEL, *files: tuple[str, bytes], path: str = "", **fields):
@@ -57,7 +57,7 @@ def facts(**changed) -> str:
     return json.dumps(FACTS | changed)
 
 
-# --- creating a conversation ------------------------------------------------------------
+# --- crear una conversación -------------------------------------------------------------
 
 
 async def test_a_conversation_starts_empty(api):
@@ -89,7 +89,7 @@ async def test_a_conversation_that_does_not_exist_is_a_404_problem(api, model, p
     assert model.calls == []
 
 
-# --- a turn --------------------------------------------------------------------------------
+# --- un turno ------------------------------------------------------------------------------
 
 
 async def test_a_turn_returns_the_estimation_of_always_and_the_conversation(say, model):
@@ -157,7 +157,7 @@ async def test_conversations_do_not_see_each_other(api, say, model):
     assert "Flutter" not in model.calls[-1]["system"]
 
 
-# --- the window -------------------------------------------------------------------------------
+# --- la ventana -------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("max_turns", [1, 3, 6])
@@ -175,7 +175,7 @@ async def test_eight_turns_never_send_more_than_the_window(api, model, monkeypat
     assert (body["session"]["turns"], body["session"]["turns_in_history"]) == (8, max_turns)
 
 
-# --- the memory --------------------------------------------------------------------------------
+# --- la memoria --------------------------------------------------------------------------------
 
 
 async def test_two_turns_update_the_facts_and_each_prompt_carries_those_before_it(say, model):
@@ -203,7 +203,7 @@ async def test_two_turns_update_the_facts_and_each_prompt_carries_those_before_i
 
 
 async def test_the_facts_outlive_the_turn_they_came_from(say, model):
-    """What a sliding window alone would forget."""
+    """Lo que olvidaría una ventana deslizante por sí sola."""
     model.facts = [facts(project_name="Alcotán"), facts()]
     await say("El proyecto Alcotán es una app de reservas.")
     for n in range(7):
@@ -227,8 +227,8 @@ async def test_the_extractor_gets_the_facts_the_message_the_document_and_the_est
     ("name", "kept"),
     [
         ("Alcotán", "Alcotán"),
-        ("App de Reservas del Club", None),  # the title of the estimation: nobody said it
-        ("una app para que los socios de un club", None),  # said, but it describes
+        ("App de Reservas del Club", None),  # el título de la estimación: no lo dijo nadie
+        ("una app para que los socios de un club", None),  # se dijo, pero es una descripción
     ],
 )
 async def test_only_a_name_somebody_gave_becomes_the_name(say, model, name, kept):
@@ -272,17 +272,17 @@ async def test_the_facts_may_have_a_model_of_their_own(say, model, monkeypatch, 
 
 
 async def test_the_cost_of_a_turn_includes_extracting_the_facts(say, model):
-    model.tokens = (1_000_000, 0)  # each call costs what a million tokens do: 0.15 USD
+    model.tokens = (1_000_000, 0)  # cada llamada cuesta lo que un millón de tokens: 0,15 USD
 
     assert (await say()).json()["cost_usd"] == pytest.approx(0.30)
     assert budget.spent_today() == pytest.approx(0.30)
 
 
-# --- the documents -------------------------------------------------------------------------------
+# --- los documentos ------------------------------------------------------------------------------
 
 
 async def test_what_a_pdf_says_changes_the_estimation(say, model):
-    """The double adds a phase when it reads SAP, so this checks the text gets there."""
+    """El doble añade una fase cuando lee SAP: así se comprueba que el texto llega hasta él."""
     with_sap = {**DRAFT, "phases": [*DRAFT["phases"], {**DRAFT["phases"][1], "name": "Integración con SAP"}]}
     model.answers = [lambda prompt: json.dumps(with_sap if "SAP" in prompt else DRAFT)]
 
@@ -388,13 +388,13 @@ async def test_in_upload_mode_the_file_travels_as_a_part_of_the_message(say, mod
     body = (await say("Seguimos.")).json()
 
     for call in model.calls:
-        text, file = call["messages"][-1]["content"]  # in this order, or it is ignored
+        text, file = call["messages"][-1]["content"]  # en este orden, o se ignora
         assert file == {"type": "file", "file": {"file_id": "file-1", "format": "application/pdf"}}
-        assert "Con Keycloak." not in text["text"]  # or it would be paid for twice
+        assert "Con Keycloak." not in text["text"]  # o se pagaría dos veces
     assert body["session"]["documents"][0]["route"] == "upload"
 
 
-# --- a turn that fails changes nothing -------------------------------------------------------------
+# --- un turno que falla no cambia nada ------------------------------------------------------------
 
 
 @pytest.mark.parametrize("path", ["", "/stream"])
@@ -436,7 +436,7 @@ async def test_many_conversations_at_once_keep_their_own_thread(api, model):
         assert said == [f"Proyecto {n}, turno {turn}" for turn in range(3)]
 
 
-# --- streaming --------------------------------------------------------------------------------------
+# --- streaming ------------------------------------------------------------------------------------
 
 
 async def test_a_turn_can_be_watched(say, model):
@@ -457,11 +457,11 @@ async def test_an_expired_conversation_is_an_error_event_in_the_stream(api, mode
     assert (event, problem["status"]) == ("error", 404)
 
 
-# --- the caches ---------------------------------------------------------------------------------------
+# --- las caches -----------------------------------------------------------------------------------
 
 
 async def test_the_same_conversation_again_comes_from_the_exact_cache(api, model, redis):
-    """The key covers the whole exchange, so it is as safe in a conversation as outside one."""
+    """La clave cubre todo el intercambio: es tan segura dentro de una conversación como fuera."""
     for _ in range(2):
         session_id = (await api.post(URL)).json()["session_id"]
         hits = [
@@ -496,7 +496,7 @@ async def test_only_the_first_message_is_looked_up_by_its_meaning(say, model, mo
     assert looked == [PADEL]
 
 
-# --- the prompt outside a conversation ------------------------------------------------------------------
+# --- el prompt fuera de una conversación ----------------------------------------------------------
 
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
@@ -509,7 +509,7 @@ async def test_a_single_request_knows_nothing_of_conversations(make_request, ver
 
 @pytest.mark.parametrize("version", ["v1", "v2"])
 async def test_the_facts_come_after_all_that_repeats(api, say, model, make_request, version):
-    """So the long part of the system prompt is a prefix the provider can cache."""
+    """Así, la parte larga del system prompt es un prefijo que el proveedor puede cachear."""
     await say(project_type="mobile_app")
     session = sessions.get(say.id)
     alone, _ = render_estimation_prompt(make_request(), version)

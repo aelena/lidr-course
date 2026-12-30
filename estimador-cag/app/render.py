@@ -1,7 +1,9 @@
-"""Writes an estimation as Markdown, in the layout and the detail of the request.
+"""Escribe una estimación en Markdown, con el formato y el detalle que pide la petición.
 
-The layout used to be an instruction the model followed most of the times. Now
-the model only fills in the data, and the same data always reads the same.
+El formato era antes una instrucción que el modelo seguía casi siempre. Ahora el
+modelo solo rellena los datos, y los mismos datos se leen siempre igual.
+
+Todo el módulo es puro: funciones de sus argumentos, sin E/S.
 """
 
 from collections.abc import Callable, Iterable
@@ -32,7 +34,7 @@ LABELS = {
 
 
 def thousands(number: int) -> str:
-    """Spanish style: 10.925."""
+    """Un número con separador de miles a la española: 10.925."""
     return f"{number:,}".replace(",", ".")
 
 
@@ -41,7 +43,7 @@ def _figures(hours: int, cost: int, t: dict[str, str], separator: str = " · ") 
 
 
 def _cell(text: str) -> str:
-    """Text that cannot break out of its table cell."""
+    """Un texto que no puede salirse de su celda de la tabla."""
     return " ".join(text.split()).replace("|", r"\|")
 
 
@@ -50,7 +52,7 @@ def _bullets(items: Iterable[tuple[str, str]]) -> str:
 
 
 def _explained(phase: Phase, t: dict[str, str]) -> str:
-    """What a phase covers and, if there are any, the assumptions it rests on."""
+    """Lo que cubre una fase y, si los hay, los supuestos en los que se apoya."""
     assumptions = f" {t['assumptions']}: {'; '.join(a.rstrip('.') for a in phase.assumptions)}."
     return phase.covers + (assumptions if phase.assumptions else "")
 
@@ -81,7 +83,7 @@ def _phases_table(e: Estimation, t: dict[str, str], explain: bool) -> list[str]:
         *(f"| {_cell(p.name)} | {p.hours} | {thousands(p.cost_eur)} |" for p in e.phases),
         f"| **{t['total']}** | **{e.total_hours}** | **{thousands(e.total_cost_eur)}** |",
     ]
-    # Under a heading of its own: two lists in a row would read as one.
+    # Con un título propio: dos listas seguidas se leerían como una sola.
     notes = [f"### {t['covers']}", _bullets((p.name, _explained(p, t)) for p in e.phases)]
     return ["\n".join(rows), _bullets(_facts(e, t)), *(notes if explain else []), *_risks(e, t)]
 
@@ -120,7 +122,10 @@ LAYOUTS: dict[OutputFormat, Callable[[Estimation, dict[str, str], bool], list[st
 
 
 def render(estimation: Estimation, request: EstimationRequest) -> str:
-    """The estimation as the request asked to read it."""
+    """La estimación, como la petición ha pedido leerla.
+
+    Si no tiene fases, el texto dice que no se puede estimar y añade su advertencia.
+    """
     e, t = estimation.at(request.detail_level), LABELS[estimation.language]
     body = (
         LAYOUTS[request.output_format](e, t, request.detail_level != DetailLevel.SUMMARY)

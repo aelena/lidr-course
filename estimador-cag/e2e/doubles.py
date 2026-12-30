@@ -1,8 +1,8 @@
-"""A model that costs nothing and still reacts to what it is told.
+"""Un modelo que no cuesta nada y aun así reacciona a lo que se le dice.
 
-It only knows one project, the padel club, and looks for a few words in what it
-receives. That is enough to tell whether a document, an earlier message or the
-memory reached it: it answers from the prompt and from nothing else.
+Solo conoce un proyecto, el club de pádel, y busca unas pocas palabras en lo que
+recibe. Basta para saber si le ha llegado un documento, un mensaje anterior o la
+memoria: responde a partir del prompt y de nada más.
 """
 
 import json
@@ -17,7 +17,7 @@ def _phase(name: str, covers: str, profile: str, hours: int) -> dict:
 
 
 def estimate(system: str, messages: list[dict]) -> str:
-    """The estimation of the project as the whole conversation leaves it."""
+    """La estimación del proyecto tal como lo deja la conversación entera."""
     said = " ".join(str(message["content"]) for message in messages)
     known = said + system.partition("<project_metadata>")[2]
     design, app, backend, qa = DRAFT["phases"]
@@ -36,7 +36,7 @@ NAMES = ("Flutter", "Stripe", "SAP Business One", "Keycloak")
 
 
 def facts(question: str) -> str:
-    """What the last message and its documents change in the memory."""
+    """Lo que el último mensaje y sus documentos cambian en la memoria."""
     message = re.search(r"<client_message>(.*)</client_message>", question, re.DOTALL)[1]
     documents = " ".join(re.findall(r"<document [^>]*>(.*?)</document>", question, re.DOTALL))
     unpaid = "sin pagos" in message.casefold()

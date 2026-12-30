@@ -1,4 +1,4 @@
-"""The contract of a request: what the API accepts before any prompt is rendered."""
+"""El contrato de una petición: lo que acepta la API antes de escribir ningún prompt."""
 
 import pytest
 from pydantic import ValidationError
@@ -61,7 +61,7 @@ def test_the_whitespace_around_a_description_is_dropped():
     assert EstimationRequest(**{**VALID, "description": padded}).description == VALID["description"]
 
 
-# --- reference projects --------------------------------------------------------------
+# --- proyectos de referencia ---------------------------------------------------------
 
 REFERENCE = {"name": "Portal de socios", "hours": 180, "cost_eur": 9900}
 

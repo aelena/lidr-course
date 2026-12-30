@@ -1,7 +1,7 @@
-"""The Redis connection the cache and the daily spend share.
+"""La conexión a Redis que comparten las dos caches y el gasto diario.
 
-Redis is optional: without `REDIS_URL` there is no client, the answers are not
-cached and the spend is kept in memory.
+Redis es opcional: sin `REDIS_URL` no hay cliente, las respuestas no se guardan en
+cache y el gasto se lleva en memoria.
 """
 
 from functools import lru_cache
@@ -10,15 +10,15 @@ import redis
 
 from app.config import get_settings
 
-# A Redis that is down must cost a request a moment, not hang it.
+# Un Redis caído debe costarle a una petición un momento, no dejarla colgada.
 TIMEOUT_SECONDS = 0.5
 
 
 @lru_cache
 def get_redis() -> redis.Redis | None:
-    """The client of the process, or None when `REDIS_URL` is not set.
+    """El cliente del proceso, o `None` si `REDIS_URL` no está definida.
 
-    Building it opens no connection: an unreachable server shows on first use.
+    Construirlo no abre ninguna conexión: un servidor inaccesible se descubre al usarlo.
     """
     url = get_settings().redis_url
     return (

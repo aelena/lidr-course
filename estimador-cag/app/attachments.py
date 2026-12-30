@@ -1,17 +1,22 @@
-"""Turns the files a client attaches into something a model can read.
+"""Convierte los archivos que adjunta un cliente en algo que un modelo pueda leer.
 
-Two routes, chosen with `ATTACHMENT_MODE`:
+Hay dos rutas, que se eligen con `ATTACHMENT_MODE`:
 
-- `extract` (default): the text is read here, with pypdf and python-docx, and
-  travels in the prompt. It works with any model, personal data is masked before
-  it leaves the service, and the cost is known. Images and scans are lost.
-- `upload`: the PDF goes to the Files API of the provider and the model reads
-  the pages itself, drawings and scans included. It ties the conversation to
-  that provider, and the file leaves as it is. Word is not accepted there, so it
-  is extracted anyway.
+- `extract` (por defecto): el texto se lee aquí, con pypdf y python-docx, y viaja
+  en el prompt. Funciona con cualquier modelo, los datos personales se ocultan
+  antes de salir del servicio y el coste se conoce. Se pierden las imágenes y los
+  escaneados.
+- `upload`: el PDF va a la Files API del proveedor y el modelo lee las páginas él
+  mismo, con sus dibujos y escaneados. Ata la conversación a ese proveedor, y el
+  archivo sale tal cual. Allí no se admite Word, así que su texto se extrae
+  igualmente.
 
-Either way the text is read when there is any, because a document is written by
-a third party: whatever it says goes through the same guard as the client's words.
+En ambos casos el texto se lee si lo hay, porque un documento lo escribe un
+tercero: lo que diga pasa por el mismo filtro que las palabras del cliente.
+
+Los lectores (`_pdf_text`, `_docx_text`) y `_read_up_to` son puros: trabajan con los
+bytes recibidos, sin tocar el disco. El borde impuro es `read_attachment`, que lee
+la configuración, escribe en el log y, en la ruta `upload`, sube el archivo.
 """
 
 import io
@@ -33,14 +38,14 @@ from app.sessions import Document
 log = structlog.get_logger()
 
 PDF = "application/pdf"
-# A docx is a zip: a small one can hold a text that does not fit in memory.
+# Un docx es un zip: uno pequeño puede contener un texto que no cabe en memoria.
 MAX_UNZIPPED_BYTES = 200 * 1024 * 1024
 
 Reason = Literal["unsupported", "too_large", "too_many", "unreadable", "no_text"]
 
 
 class AttachmentError(Exception):
-    """A file the service cannot use."""
+    """Un archivo que el servicio no puede usar; `reason` dice por qué."""
 
     def __init__(self, reason: Reason, message: str) -> None:
         super().__init__(message)
@@ -48,7 +53,7 @@ class AttachmentError(Exception):
 
 
 class Upload(NamedTuple):
-    """A file as it arrived."""
+    """Un archivo tal como llegó."""
 
     name: str
     content: bytes
@@ -60,7 +65,10 @@ def _pdf_text(content: bytes) -> Iterator[str]:
 
 
 def _docx_text(content: bytes) -> Iterator[str]:
-    """Paragraphs and tables in reading order: specifications keep half of what matters in tables."""
+    """Los párrafos y las tablas, en orden de lectura.
+
+    Las especificaciones guardan en tablas la mitad de lo que importa.
+    """
     with zipfile.ZipFile(io.BytesIO(content)) as package:
         if sum(part.file_size for part in package.infolist()) > MAX_UNZIPPED_BYTES:
             raise ValueError("it is too large once unzipped")
@@ -75,7 +83,10 @@ READERS: dict[str, Callable[[bytes], Iterator[str]]] = {".pdf": _pdf_text, ".doc
 
 
 def _read_up_to(parts: Iterable[str], limit: int) -> tuple[str, bool]:
-    """The text of a document and whether it was cut; what is past the limit is not even parsed."""
+    """El texto de un documento y si se ha cortado.
+
+    Lo que queda más allá del límite ni siquiera se analiza.
+    """
     text = ""
     for part in parts:
         if part := part.strip():
@@ -86,13 +97,17 @@ def _read_up_to(parts: Iterable[str], limit: int) -> tuple[str, bool]:
 
 
 def _clean_name(name: str) -> str:
-    """The name of a file reaches the prompt too, so it is as suspicious as its text."""
+    """El nombre de un archivo también llega al prompt: es tan sospechoso como su texto."""
     printable = "".join(c if c.isprintable() else " " for c in PurePath(name).name)
     return clean_text(" ".join(printable.split())[-100:])[0]
 
 
 def read_attachment(upload: Upload) -> tuple[Document, dict[str, int]]:
-    """Read one file. Returns the document and the personal data masked in it."""
+    """Leer un archivo. Devuelve el documento y cuántos datos personales de cada tipo se ocultaron.
+
+    Si no se puede usar, `AttachmentError`. En la ruta `upload` también sube el
+    archivo al proveedor.
+    """
     settings = get_settings()
     name = _clean_name(upload.name)
     kind = PurePath(name).suffix.lower()
@@ -104,7 +119,7 @@ def read_attachment(upload: Upload) -> tuple[Document, dict[str, int]]:
         raise AttachmentError("too_large", f"'{name}' is over {settings.max_attachment_mb} MB.")
     try:
         text, truncated = _read_up_to(READERS[kind](upload.content), settings.max_attachment_chars)
-    except Exception as error:  # the parsers raise whatever a broken file makes them raise
+    except Exception as error:  # un archivo roto puede provocar cualquier excepción en los lectores
         log.warning("attachment_unreadable", kind=kind, error_type=type(error).__name__)
         raise AttachmentError(
             "unreadable", f"'{name}' cannot be opened: it is damaged, protected or not what it says."
@@ -124,5 +139,5 @@ def read_attachment(upload: Upload) -> tuple[Document, dict[str, int]]:
         chars=len(text),
         truncated=truncated,
     )
-    # An uploaded file leaves as it is: reporting its data as masked would be untrue.
+    # Un archivo subido sale tal cual: decir que sus datos se han ocultado sería falso.
     return Document(name, text, truncated and not uploaded, file_id), {} if uploaded else dict(masked)

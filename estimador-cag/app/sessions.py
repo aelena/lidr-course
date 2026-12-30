@@ -35,7 +35,7 @@ from typing import NamedTuple, Self
 from uuid import uuid4
 
 import structlog
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import get_settings
 from app.services.llm_wrapper import Message
@@ -68,11 +68,20 @@ class SessionBusyError(Exception):
 
 
 class ProjectUpdate(BaseModel):
-    """What one turn changes in the memory; it is what the extractor writes.
+    """Lo que un turno cambia en la memoria; es lo que escribe el extractor.
 
-    Changes and not a new state: a fact the model forgets to repeat is not lost,
-    and one that stops being true can be taken out.
+    Son cambios y no un estado nuevo: un hecho que el modelo olvide repetir no se
+    pierde, y uno que deja de ser cierto se puede quitar.
     """
+
+    # La descripción del schema la lee el modelo: es parte del prompt, no documentación.
+    model_config = ConfigDict(
+        json_schema_extra={
+            "description": "What one turn changes in the memory; it is what the extractor writes.\n\n"
+            "Changes and not a new state: a fact the model forgets to repeat is not lost,\n"
+            "and one that stops being true can be taken out."
+        }
+    )
 
     project_name: str | None = Field(
         description="Name the client gave the project in this turn. Null if they gave none."
@@ -92,7 +101,7 @@ class ProjectUpdate(BaseModel):
 
 
 class ProjectMetadata(BaseModel):
-    """The facts of the project in hand. Empty until the first turn is over."""
+    """Los hechos del proyecto en curso. Está vacía hasta que termina el primer turno."""
 
     project_name: str | None = Field(default=None, description="As the client calls it.")
     assumed_team_size: int | None = Field(default=None, description="People in the team.")
@@ -101,12 +110,18 @@ class ProjectMetadata(BaseModel):
 
     @property
     def is_empty(self) -> bool:
+        """Si todavía no se sabe nada del proyecto."""
         return self == ProjectMetadata()
 
     def updated(self, change: ProjectUpdate) -> ProjectMetadata:
-        """This memory after a turn. What the turn says nothing about stays as it was."""
+        """La memoria después de un turno. Lo que el turno no menciona se queda como estaba.
+
+        Es pura: devuelve otra memoria y no toca esta. También es la última barrera
+        ante el extractor: ignora nombres en blanco y equipos imposibles, no repite
+        una tecnología por sus mayúsculas y recorta lo que no cabría en el prompt.
+        """
         out = {name.strip().casefold() for name in change.technologies_dropped}
-        # By its lower case, so "postgres" does not join "Postgres"; the first spelling stays.
+        # Por sus minúsculas: "postgres" no se suma a "Postgres" y queda la primera grafía.
         kept: dict[str, str] = {}
         for name in map(str.strip, self.mentioned_technologies + change.technologies_added):
             if name and name.casefold() not in out:

@@ -1,17 +1,17 @@
-"""Renders the prompts of the service from versioned Jinja2 templates.
+"""Escribe los prompts del servicio a partir de plantillas Jinja2 versionadas.
 
-A prompt lives on disk as `app/prompts/<use case>/<version>/`:
+Un prompt vive en disco como `app/prompts/<caso de uso>/<versión>/`:
 
-    system.j2      what the model is told before the request
-    user.j2        the block that wraps what the user sent
-    conversation.j2  what it is told besides within a conversation
-    examples.j2    the few-shot examples, included by system.j2
-    examples.json  the data of those examples, as `Example` (optional)
+    system.j2        lo que se le dice al modelo antes de la petición
+    user.j2          el bloque que envuelve lo que envió el usuario
+    conversation.j2  lo que se le dice además dentro de una conversación
+    examples.j2      los ejemplos few-shot, que incluye system.j2
+    examples.json    los datos de esos ejemplos, como `Example` (opcional)
 
-A version is a folder and is never edited once it is in use: a change to the
-prompt is a new folder. Each version is loaded from its own folder, so its
-templates include each other by bare name and copying `v1/` to `v2/` needs no
-path edited.
+Una versión es una carpeta y no se edita una vez en uso: un cambio en el prompt
+es una carpeta nueva. Cada versión se carga desde la suya, así que sus plantillas
+se incluyen unas a otras por su nombre y copiar `v1/` a `v2/` no obliga a cambiar
+ninguna ruta.
 """
 
 from functools import lru_cache
@@ -37,7 +37,7 @@ _EXAMPLES = TypeAdapter(list[Example])
 
 
 class UnknownPromptVersionError(LookupError):
-    """No folder holds that version of the prompt."""
+    """Ninguna carpeta contiene esa versión del prompt."""
 
     def __init__(self, use_case: str, version: str) -> None:
         known = ", ".join(prompt_versions(use_case)) or "none"
@@ -46,16 +46,16 @@ class UnknownPromptVersionError(LookupError):
 
 
 def prompt_versions(use_case: str = ESTIMATION) -> list[str]:
-    """The versions of a prompt found on disk, oldest first."""
+    """Las versiones de un prompt que hay en disco, de la más antigua a la más nueva."""
     folders = (PROMPTS_DIR / use_case).glob("*/system.j2")
     return sorted(template.parent.name for template in folders)
 
 
 def load_examples(use_case: str = ESTIMATION, version: str = DEFAULT_VERSION) -> list[Example]:
-    """The few-shot examples of a version; none when it has no examples.json.
+    """Los ejemplos few-shot de una versión; ninguno si no tiene examples.json.
 
-    They are read with the schema the model has to fill, so an example can
-    never teach a shape that would be rejected in an answer.
+    Se leen con el schema que tiene que rellenar el modelo, así que un ejemplo nunca
+    puede enseñar una forma que se rechazaría en una respuesta.
     """
     path = PROMPTS_DIR / use_case / version / "examples.json"
     return _EXAMPLES.validate_json(path.read_bytes()) if path.is_file() else []
@@ -63,16 +63,16 @@ def load_examples(use_case: str = ESTIMATION, version: str = DEFAULT_VERSION) ->
 
 @lru_cache
 def _environment(use_case: str, version: str) -> Environment:
-    """The templates of one version. The name is checked against the folders on
-    disk before it is ever used as a path."""
+    """Las plantillas de una versión. El nombre se comprueba con las carpetas que hay en
+    disco antes de usarlo como ruta."""
     if version not in prompt_versions(use_case):
         raise UnknownPromptVersionError(use_case, version)
     environment = Environment(
         loader=FileSystemLoader(PROMPTS_DIR / use_case / version),
-        undefined=StrictUndefined,  # a typo in a template fails the render, not the answer
+        undefined=StrictUndefined,  # una errata en una plantilla rompe el render, no la respuesta
         trim_blocks=True,
         lstrip_blocks=True,
-        autoescape=False,  # prompts are plain text, not HTML
+        autoescape=False,  # los prompts son texto plano, no HTML
     )
     environment.filters["thousands"] = thousands
     environment.globals |= {
@@ -85,12 +85,12 @@ def _environment(use_case: str, version: str) -> Environment:
 
 
 def fingerprint(text: str) -> str:
-    """Short, stable name of a rendered prompt, to find it again in the logs."""
+    """Nombre corto y estable de un prompt ya escrito, para encontrarlo en los logs."""
     return sha256(text.encode()).hexdigest()[:12]
 
 
 def render_prompt(use_case: str, version: str, context: dict[str, Any]) -> tuple[str, str]:
-    """Render the (system, user) pair of a prompt and leave a trace of what was rendered."""
+    """Escribir la pareja (system, user) de un prompt y dejar en el log un rastro de ella."""
     environment = _environment(use_case, version)
     system, user = (
         environment.get_template(f"{role}.j2").render(context).strip() for role in ROLES
@@ -110,15 +110,15 @@ def render_prompt(use_case: str, version: str, context: dict[str, Any]) -> tuple
 def render_estimation_prompt(
     request: BaseModel, version: str = DEFAULT_VERSION, session: Session | None = None
 ) -> tuple[str, str]:
-    """The system and user messages that ask the model for an estimation.
+    """Los mensajes system y user que piden al modelo una estimación.
 
-    The fields of the request are the variables of the templates, enums as
-    their values. The system message depends only on the options of the
-    request, never on the description, so it repeats from call to call.
+    Los campos de la petición son las variables de las plantillas, y los enums, sus
+    valores. El mensaje de sistema depende solo de las opciones de la petición, nunca
+    de la descripción, así que se repite de una llamada a otra.
 
-    In a conversation it ends with the facts of the project, and the documents
-    go with the user message. They come last so that all that repeats from call
-    to call is still one prefix, the part providers can cache.
+    En una conversación termina con los hechos del proyecto, y los documentos van con
+    el mensaje de usuario. Van al final para que todo lo que se repite siga siendo un
+    prefijo, que es lo que los proveedores pueden cachear.
     """
     conversation = {
         "metadata": session and session.metadata,

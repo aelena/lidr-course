@@ -1,4 +1,4 @@
-"""Conversations: create one, talk to it, look at what it remembers."""
+"""Conversaciones: crear una, hablar con ella y ver lo que recuerda."""
 
 from collections.abc import Iterator
 from typing import Annotated
@@ -37,7 +37,8 @@ def turn_form(
     detail_level: Annotated[DetailLevel, Form()] = DetailLevel.MEDIUM,
     output_format: Annotated[OutputFormat, Form()] = OutputFormat.PHASES_TABLE,
 ) -> TurnRequest:
-    """The typed fields of the form. The choices have defaults, so a transcript is enough."""
+    """Los campos tipados del formulario. Las opciones tienen valor por defecto, así que
+    basta con una transcripción."""
     return TurnRequest(
         description=transcript,
         project_type=project_type,
@@ -51,7 +52,7 @@ def turn_files(
         list[UploadFile] | None, File(description="PDF (.pdf) or Word (.docx) documents.")
     ] = None,
 ) -> list[Upload]:
-    """The files of the form, in memory. One that is too large is refused before it is read."""
+    """Los archivos del formulario, en memoria. Uno demasiado grande se rechaza sin leerlo."""
     limit = get_settings().max_attachment_mb
     if large := [f.filename for f in attachments or [] if (f.size or 0) > limit * 1024 * 1024]:
         raise AttachmentError("too_large", f"Over {limit} MB: {', '.join(map(str, large))}.")
@@ -64,15 +65,15 @@ TurnFiles = Annotated[list[Upload], Depends(turn_files)]
 
 @router.post("", response_model=SessionCreated, status_code=status.HTTP_201_CREATED)
 def create_session() -> SessionCreated:
-    """Start a conversation. It lives in the memory of the service, until it is left
-    idle for `SESSION_TTL_SECONDS` or the service restarts."""
+    """Empezar una conversación. Vive en la memoria del servicio hasta que pasa
+    `SESSION_TTL_SECONDS` sin usarse o el servicio se reinicia."""
     return SessionCreated(session_id=sessions.create().session_id)
 
 
 @router.get("/{session_id}", response_model=SessionState)
 def read_session(session_id: str) -> SessionState:
-    """Show what a conversation remembers: the facts of the project, its documents and
-    how many turns still travel to the model."""
+    """Enseñar lo que recuerda una conversación: los hechos del proyecto, sus documentos y
+    cuántos turnos siguen viajando al modelo."""
     return state_of(sessions.get(session_id))
 
 
@@ -83,10 +84,10 @@ def estimate_in_session(
     files: TurnFiles,
     prompt_version: PromptVersion = DEFAULT_PROMPT,
 ) -> TurnResponse:
-    """Estimate the project of a conversation after one more message (`multipart/form-data`).
+    """Estimar el proyecto de una conversación tras un mensaje más (`multipart/form-data`).
 
-    The answer is the one of `/estimate` plus `session`, the conversation after
-    this turn. If anything fails, the conversation stays as it was.
+    La respuesta es la de `/estimate` más `session`, la conversación después de este
+    turno. Si algo falla, la conversación se queda como estaba.
     """
     return TurnResponse(**estimate_turn(session_id, request, files, prompt_version))
 
@@ -99,10 +100,10 @@ def stream_in_session(
     http_request: Request,
     prompt_version: PromptVersion = DEFAULT_PROMPT,
 ) -> Iterator[ServerSentEvent]:
-    """The same turn as Server-Sent Events, with those of `/estimate/stream`.
+    """El mismo turno como Server-Sent Events, con los de `/estimate/stream`.
 
-    The text arrives before the facts of the project are extracted; they come in
-    the `session` of the `done` event.
+    El texto llega antes de que se extraigan los hechos del proyecto; estos vienen en
+    el `session` del evento `done`.
     """
     yield from sse_events(
         lambda: stream_turn(session_id, request, files, prompt_version),

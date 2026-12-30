@@ -10,7 +10,10 @@ from app.routers import estimations, sessions
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application startup and shutdown lifecycle."""
+    """El ciclo de vida de la aplicación.
+
+    Al arrancar configura el log y deja en él la configuración en uso; al parar, lo anota.
+    """
     configure_logging()
     log = structlog.get_logger()
     settings = get_settings()

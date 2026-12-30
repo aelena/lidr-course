@@ -1,12 +1,14 @@
-"""Exact-match cache of the model's answers, in Redis.
+"""Cache de las respuestas del modelo por coincidencia exacta, en Redis.
 
-The key is a hash of everything that is sent to the model: the system prompt,
-the whole conversation, the model and the generation parameters. Change any of
-them (another example, an earlier turn, one more token allowed) and it is a
-different question, so nothing has to be flushed by hand.
+La clave es un hash de todo lo que se envía al modelo: el system prompt, la
+conversación entera, el modelo y los parámetros de generación. Si cambia
+cualquiera de ellos (otro ejemplo, un turno anterior, un token más de límite) es
+otra pregunta, así que nunca hay que vaciar nada a mano.
 
-The cache never breaks a request: without Redis, or with Redis down, every
-lookup is a miss and every write is dropped.
+La cache nunca rompe una petición: sin Redis, o con Redis caído, toda lectura es
+un fallo de cache y toda escritura se descarta.
+
+`cache_key` es pura; `read` y `write` hablan con Redis.
 """
 
 import json
@@ -28,14 +30,14 @@ KEY_PREFIX = "estimation:"
 def cache_key(
     system: str, messages: Sequence[Mapping[str, str]], model: str, **params: Any
 ) -> str:
-    """The key of one exchange: equal for equal questions, whatever the order of `params`."""
+    """La clave de un intercambio: igual para preguntas iguales, en cualquier orden de `params`."""
     question = {"system": system, "messages": list(messages), "model": model, "params": params}
     canonical = json.dumps(question, sort_keys=True, ensure_ascii=False)
     return KEY_PREFIX + sha256(canonical.encode()).hexdigest()
 
 
 def read(key: str) -> dict[str, Any] | None:
-    """The answer stored under a key; None on a miss, and when Redis cannot be asked."""
+    """La respuesta guardada con una clave; `None` si no está o si no se puede preguntar a Redis."""
     if (client := get_redis()) is None:
         return None
     try:
@@ -48,7 +50,7 @@ def read(key: str) -> dict[str, Any] | None:
 
 
 def write(key: str, answer: Mapping[str, Any]) -> None:
-    """Keep an answer for `CACHE_TTL_SECONDS`."""
+    """Guardar una respuesta durante `CACHE_TTL_SECONDS`; sin Redis disponible, no hace nada."""
     if (client := get_redis()) is None:
         return
     try:

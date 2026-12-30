@@ -1,4 +1,4 @@
-"""What only a browser can tell: that the page a user sees works, from the form to the rendered answer."""
+"""Lo que solo dice un navegador: que la página funciona, del formulario a la respuesta."""
 
 from playwright.sync_api import expect
 
@@ -12,7 +12,7 @@ HEADING = "Estimación: App de Reservas del Club de Pádel"
 
 
 def prompt_of(version: str = "v1", **choices) -> dict[str, str]:
-    """What the model gets for the first message of a conversation."""
+    """Lo que recibe el modelo con el primer mensaje de una conversación."""
     system, user = render_estimation_prompt(
         TurnRequest(**{**BODY, **choices}), version, Session(ConversationHistory(6))
     )
@@ -35,10 +35,10 @@ def test_a_submitted_form_shows_the_estimation_as_a_rendered_table(form, model, 
 
     expect(main(form).get_by_role("heading", name=HEADING)).to_be_visible()
     table = main(form).get_by_role("table")
-    expect(table.get_by_role("row")).to_have_count(6)  # header, four phases and the total
+    expect(table.get_by_role("row")).to_have_count(6)  # cabecera, cuatro fases y el total
     expect(table).to_contain_text("12.900")
     closing = main(form).get_by_role("listitem")
-    expect(closing).to_have_count(8)  # team, duration, confidence, caveat and what each phase covers
+    expect(closing).to_have_count(8)  # equipo, duración, confianza, salvedad y qué cubre cada fase
     expect(closing.first).to_contain_text("Equipo recomendado:")
     assert model == [prompt_of()]
     shot("02-estimacion")
@@ -75,5 +75,5 @@ def test_a_message_that_is_too_short_shows_the_problem_and_calls_no_model(form, 
     alert = main(form).get_by_role("alert")
     expect(alert).to_contain_text("No se pudo generar la estimación")
     expect(alert).to_contain_text("/transcript")
-    expect(message_box(form)).to_have_value("No")  # there to be corrected
+    expect(message_box(form)).to_have_value("No")  # sigue ahí para corregirlo
     assert model == []

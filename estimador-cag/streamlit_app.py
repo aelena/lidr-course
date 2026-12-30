@@ -1,13 +1,13 @@
-"""Interface for the estimator: a conversation about one project, through a form.
+"""Interfaz del estimador: una conversación sobre un proyecto, a través de un formulario.
 
-Say what the client wants, attach their documents and choose how the estimation
-is written. Each message after the first changes the project, and the estimation
-is that of the project as it stands. The sidebar shows what the service has
-written down about it.
+Se cuenta lo que quiere el cliente, se adjuntan sus documentos y se elige cómo se
+escribe la estimación. Cada mensaje después del primero cambia el proyecto, y la
+estimación es la del proyecto tal como queda. La barra lateral enseña lo que el
+servicio ha apuntado sobre él.
 
-The interface is an HTTP client of the API: it holds no API key, never writes
-the prompt and never calls the LLM itself. Start the API first, then run this
-from the project folder:
+La interfaz es un cliente HTTP de la API: no tiene ninguna API key, nunca escribe
+el prompt y nunca llama ella misma al LLM. Primero se arranca la API y después
+esto, desde la carpeta del proyecto:
 
     uv run uvicorn app.main:app
     uv run streamlit run streamlit_app.py
@@ -29,13 +29,13 @@ st.set_page_config(page_title="Estimador CAG", page_icon="📐")
 
 
 def api_base_url() -> str:
-    """Where the API is: the environment (or .env), then Streamlit secrets, then the default."""
+    """Dónde está la API: el entorno (o .env), los secrets de Streamlit o el valor por defecto."""
     load_dotenv()
     if url := os.getenv(BASE_URL_SETTING):
         return url
     try:
         return str(st.secrets.get(BASE_URL_SETTING, api_client.DEFAULT_BASE_URL))
-    except StreamlitSecretNotFoundError:  # no secrets.toml
+    except StreamlitSecretNotFoundError:  # no hay secrets.toml
         return api_client.DEFAULT_BASE_URL
 
 
@@ -55,7 +55,7 @@ MASKED = {"email": "correos", "phone": "teléfonos", "iban": "cuentas", "card": 
 
 
 def show_notes(call: dict[str, Any]) -> None:
-    """What the guards did to the request or could not get from the model."""
+    """Lo que las guardas hicieron con la petición o no consiguieron del modelo."""
     if call["masked"]:
         found = ", ".join(f"{MASKED.get(kind, kind)} ({n})" for kind, n in call["masked"].items())
         st.info(f"Se han ocultado datos personales antes de enviar el texto al modelo: {found}.")
@@ -66,7 +66,7 @@ def show_notes(call: dict[str, Any]) -> None:
 
 
 def progress_note(progress: dict[str, int]) -> str:
-    """What the page says while the model writes: {"attempt": 1, "phases": 3}."""
+    """Lo que dice la página mientras el modelo escribe: {"attempt": 1, "phases": 3}."""
     phases = progress["phases"]
     written = f"{phases} {'fase escrita' if phases == 1 else 'fases escritas'}"
     correcting = f"Corrigiendo la estimación (intento {progress['attempt']})"
@@ -74,7 +74,7 @@ def progress_note(progress: dict[str, int]) -> str:
 
 
 def show_project(session: dict[str, Any]) -> None:
-    """What the service remembers: the facts of the project, its documents and the window."""
+    """Lo que recuerda el servicio: los hechos del proyecto, sus documentos y la ventana."""
     facts, unknown = session["project_metadata"], "—"
     st.subheader("Memoria del proyecto")
     st.markdown(f"**Nombre:** {facts['project_name'] or unknown}")
@@ -99,7 +99,7 @@ def show_project(session: dict[str, Any]) -> None:
 
 
 def show_metrics(context: dict[str, Any], call: dict[str, Any] | None) -> None:
-    """The last call, or what the next one will use."""
+    """La última llamada, o lo que usará la próxima."""
     st.subheader("Última llamada")
     if call is None:
         st.markdown(f"**Modelo:** `{context['model']}` ({context['provider']})")
@@ -119,8 +119,8 @@ def show_metrics(context: dict[str, Any], call: dict[str, Any] | None) -> None:
     right.metric("Tokens de salida", thousands(call["output_tokens"]))
     left.metric("Tiempo total", seconds(call["latency_ms"]))
     right.metric("Primer token", seconds(call["first_token_ms"]))
-    # A call costs fractions of a cent, hence the five decimals.
-    # Outside the columns: half the sidebar is too narrow for the figure.
+    # Una llamada cuesta fracciones de céntimo: de ahí los cinco decimales.
+    # Fuera de las columnas: en media barra lateral no cabe la cifra.
     cost = call["cost_usd"]
     st.metric(
         "Coste", "sin precio" if cost is None else usd(cost, 5),
@@ -131,7 +131,7 @@ def show_metrics(context: dict[str, Any], call: dict[str, Any] | None) -> None:
 
 
 def show_usage(usage: dict[str, Any]) -> None:
-    """What the API has spent today against its daily budget."""
+    """Lo que la API ha gastado hoy frente a su presupuesto diario."""
     spent, budget = usage["spent_usd"], usage["budget_usd"]
     st.subheader("Gasto de hoy")
     if budget is None:
@@ -150,7 +150,7 @@ def show_usage(usage: dict[str, Any]) -> None:
 
 
 def show_context(context: dict[str, Any]) -> None:
-    """Read-only view of the system prompt of the next message, with the last choices."""
+    """El system prompt del próximo mensaje, con las últimas opciones y en solo lectura."""
     system_prompt, examples = context["system_prompt"], context["examples"]
     st.subheader("Qué recibe el modelo")
     st.caption(
@@ -170,7 +170,7 @@ def show_context(context: dict[str, Any]) -> None:
 
 
 def show_turn(turn: dict[str, Any]) -> None:
-    """What was said in a turn and the estimation it got."""
+    """Lo que se dijo en un turno y la estimación que recibió."""
     with st.chat_message("user"):
         st.text(turn["transcript"])
         if turn["files"]:
@@ -180,7 +180,7 @@ def show_turn(turn: dict[str, Any]) -> None:
 
 
 def summary_of(number: int, turn: dict[str, Any]) -> str:
-    """One line for a turn that is no longer the last."""
+    """Una línea para un turno que ya no es el último."""
     said = " ".join(turn["transcript"].split())
     estimation = turn["call"]["estimation"]
     return (
@@ -190,7 +190,7 @@ def summary_of(number: int, turn: dict[str, Any]) -> str:
 
 
 def new_conversation() -> None:
-    """Forget this conversation; the page starts another one when it runs again."""
+    """Olvidar esta conversación; la página empieza otra cuando vuelve a ejecutarse."""
     for key in ("session_id", "turns", "choices", "error"):
         st.session_state.pop(key, None)
     st.session_state.form_number = st.session_state.get("form_number", 0) + 1
@@ -204,11 +204,11 @@ st.caption(
 
 client = api_client.http_client(api_base_url())
 state = st.session_state
-# Streamlit reruns this script on every interaction; what has to last lives in the
-# session state. Each turn: what was said, the files, the text and what `done` brought.
+# Streamlit vuelve a ejecutar este script en cada interacción; lo que tiene que durar vive en
+# el session state. Cada turno: lo que se dijo, los archivos, el texto y lo que trajo `done`.
 state.setdefault("turns", [])
 state.setdefault("choices", {})
-state.setdefault("form_number", 0)  # another number, another form: that is how it is emptied
+state.setdefault("form_number", 0)  # otro número, otro formulario: así es como se vacía
 try:
     if "session_id" in state:
         try:
@@ -216,7 +216,7 @@ try:
         except ApiError as error:
             if error.status != 404:
                 raise
-            # It lived in the memory of the API. What is on screen is not lost, but it is not known.
+            # Vivía en la memoria de la API. Lo que se ve no se pierde, pero ella no lo sabe.
             del state["session_id"]
             state.choices = {}
             st.warning(
@@ -230,7 +230,7 @@ try:
     usage = api_client.fetch_usage(client)
 except ApiError as error:
     st.error(str(error))
-    st.button("Reintentar")  # any click reruns the script
+    st.button("Reintentar")  # cualquier clic vuelve a ejecutar el script
     st.stop()
 
 turns = state.turns
@@ -313,10 +313,10 @@ if submitted:
     )
     state.error = None
     try:
-        # The request starts here. The text arrives before the facts are written down.
+        # La petición empieza aquí. El texto llega antes de que se apunten los hechos.
         text = st.write_stream(stream)
     except ApiError as error:
-        # The form keeps what it had, to correct it or to try again.
+        # El formulario conserva lo que tenía, para corregirlo o para volver a intentarlo.
         state.error = f"No se pudo generar la estimación. {error}"
     else:
         state.choices = choices
@@ -329,7 +329,7 @@ if submitted:
                 "call": stream.result,
             }
         )
-    st.rerun()  # so the whole page shows the conversation after this turn
+    st.rerun()  # para que toda la página enseñe la conversación después de este turno
 
 if state.get("error"):
     st.error(state.error)

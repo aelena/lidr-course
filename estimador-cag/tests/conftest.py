@@ -2,10 +2,10 @@ import os
 
 RUN_LLM_EVAL = os.getenv("RUN_LLM_EVAL") == "1"
 
-# Settings are validated when app.main is imported, so set them first. Real
-# environment variables take priority over .env, which keeps tests independent
-# of the developer's local configuration. With RUN_LLM_EVAL=1 the real .env is
-# used instead, because the evaluation tests call the provider.
+# Los ajustes se validan al importar app.main, así que se fijan antes. Las variables
+# de entorno reales tienen prioridad sobre .env, y así los tests no dependen de la
+# configuración local de quien desarrolla. Con RUN_LLM_EVAL=1 se usa el .env real,
+# porque los tests de evaluación llaman al proveedor.
 if not RUN_LLM_EVAL:
     os.environ["OPENAI_API_KEY"] = "test-key"
     os.environ["LLM_PROVIDER"] = "openai"
@@ -30,15 +30,15 @@ from app.services import budget, cache, llm_service, semantic_cache
 from app.services.llm_wrapper import Completion
 from app.sessions import ProjectUpdate
 
-# A request as a client sends it.
+# Una petición como la envía un cliente.
 BODY = {
     "description": "Una app para que los socios de un club de pádel reserven pista y paguen.",
     "project_type": "mobile_app",
     "detail_level": "medium",
     "output_format": "phases_table",
 }
-# What the model writes: hours and profiles, never a cost or a total. It is as deep as
-# the detailed level asks, so it answers any request; the others leave part of it out.
+# Lo que escribe el modelo: horas y perfiles, nunca un coste ni un total. Es tan profundo como
+# pide el nivel detallado, así que responde a cualquier petición; los demás omiten una parte.
 DRAFT = {
     "language": "es",
     "title": "App de Reservas del Club de Pádel",
@@ -63,7 +63,7 @@ DRAFT = {
     "confidence_pct": 75,
 }
 DRAFT_JSON = json.dumps(DRAFT, ensure_ascii=False)
-# What the extractor writes after a turn that brings nothing but the size of the team.
+# Lo que escribe el extractor tras un turno que solo aporta el tamaño del equipo.
 FACTS = {
     "project_name": None,
     "assumed_team_size": 3,
@@ -71,9 +71,9 @@ FACTS = {
     "technologies_dropped": [],
     "agreed_scope": None,
 }
-# The data a client gets for BODY, which asks for the medium level of detail.
+# Los datos que recibe un cliente para BODY, que pide el nivel de detalle medio.
 ESTIMATION = Estimation(**DRAFT).at("medium").model_dump(mode="json")
-# What the client reads for BODY: the same estimation, priced and laid out by the service.
+# Lo que lee el cliente para BODY: la misma estimación, con precios y maquetada por el servicio.
 ANSWER = """\
 ## Estimación: App de Reservas del Club de Pádel
 
@@ -100,17 +100,17 @@ ANSWER = """\
 
 @pytest.fixture
 def draft():
-    """Build an estimation as the model would; a test names only the fields it cares about."""
+    """Una estimación como la del modelo; un test nombra solo los campos que le importan."""
     return lambda **fields: Estimation(**{**DRAFT, **fields})
 
 
 @pytest.fixture
 def model(monkeypatch):
-    """The model behind the service: streams `answers` in turn and repeats the last one.
+    """El modelo que hay detrás del servicio: emite `answers` por orden y repite la última.
 
-    An answer is a text, a function from the prompt to the text, or an exception
-    that breaks the stream halfway. `calls` keeps what each call received. The
-    questions about the facts of a project are answered from `facts`, and kept in
+    Una respuesta es un texto, una función del prompt al texto o una excepción que
+    corta el streaming a medias. `calls` guarda lo que recibió cada llamada. Las
+    preguntas sobre los hechos de un proyecto se responden con `facts` y se guardan en
     `fact_calls`.
     """
     state = SimpleNamespace(
@@ -144,13 +144,13 @@ def client() -> TestClient:
 
 @pytest.fixture
 def make_request():
-    """Build a valid request; a test names only the fields it cares about."""
+    """Construir una petición válida; un test nombra solo los campos que le importan."""
     return lambda **fields: EstimationRequest(**{**BODY, **fields})
 
 
 @pytest.fixture
 def redis(monkeypatch):
-    """A Redis that lives in the test, in place of the one REDIS_URL would open."""
+    """Un Redis que vive en el test, en lugar del que abriría REDIS_URL."""
     fake = fakeredis.FakeRedis(decode_responses=True)
     monkeypatch.setattr(cache, "get_redis", lambda: fake)
     monkeypatch.setattr(budget, "get_redis", lambda: fake)
@@ -160,9 +160,9 @@ def redis(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def spending(monkeypatch):
-    """Start every test with nothing spent and no thresholds, whatever .env says.
+    """Empezar cada test sin nada gastado y sin umbrales, diga lo que diga .env.
 
-    Yields the settings, so a test can set a threshold with `monkeypatch.setattr`.
+    Entrega los ajustes, para que un test pueda poner un umbral con `monkeypatch.setattr`.
     """
     settings = get_settings()
     monkeypatch.setattr(settings, "daily_budget_usd", None)
@@ -180,20 +180,20 @@ def spending(monkeypatch):
     budget.get_spend_store.cache_clear()
 
 
-# --- the tests badge of the README ---------------------------------------------------
+# --- el badge de tests del README ----------------------------------------------------
 
 BADGE = Path(__file__).parent.parent / "badges" / "tests.json"
 
 
 def badge(passed: int, skipped: int) -> dict:
-    """What shields.io draws: https://shields.io/badges/endpoint-badge."""
+    """Lo que dibuja shields.io: https://shields.io/badges/endpoint-badge."""
     message = f"{passed} passed" + (f" · {skipped} skipped" if skipped else "")
     return {"schemaVersion": 1, "label": "unit tests", "message": message, "color": "brightgreen"}
 
 
 def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
-    """Refresh the badge after a green run of the whole suite, and only then:
-    a run of a few tests, or one with failures, says nothing about the suite."""
+    """Actualizar el badge tras una ejecución en verde de la suite completa, y solo entonces:
+    ejecutar unos pocos tests, o tener alguno en rojo, no dice nada de la suite."""
     whole_suite = (
         config.args == config.getini("testpaths")
         and not config.option.keyword

@@ -1,8 +1,8 @@
-"""What the tests ask Chromium directly, through the Chrome DevTools Protocol.
+"""Lo que los tests piden directamente a Chromium, por el Chrome DevTools Protocol.
 
-Playwright drives the page as a user would. These helpers are for what a user
-does not do: look at the traffic, read the console, pretend to be a phone and
-film the screen.
+Playwright maneja la página como lo haría un usuario. Estas ayudas son para lo que
+un usuario no hace: mirar el tráfico, leer la consola, hacerse pasar por un móvil y
+grabar la pantalla.
 """
 
 import subprocess
@@ -18,7 +18,7 @@ from playwright.sync_api import CDPSession
 
 LAST_FRAME_SECONDS = 2.5
 WIDTH = {".mp4": 1280, ".gif": 900}
-# A GIF has 256 colours at most: it gets a palette of its own instead of the generic one.
+# Un GIF tiene 256 colores como máximo: lleva una paleta propia en vez de la genérica.
 FILTERS = {
     ".mp4": "fps=15,scale={width}:-2:flags=lanczos,format=yuv420p",
     ".gif": "fps=6,scale={width}:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=64[p];"
@@ -27,7 +27,7 @@ FILTERS = {
 
 
 class Recorder:
-    """The frames Chromium paints between `start` and `stop`, each with its instant."""
+    """Los fotogramas que pinta Chromium mientras se graba, cada uno con su instante."""
 
     def __init__(self, cdp: CDPSession) -> None:
         self._cdp, self._frames = cdp, []
@@ -35,7 +35,7 @@ class Recorder:
 
     def _keep(self, event: dict) -> None:
         self._frames.append((event["metadata"]["timestamp"], event["data"]))
-        # Chromium sends no more frames until this one is acknowledged.
+        # Chromium no envía más fotogramas hasta que se confirma este.
         self._cdp.send("Page.screencastFrameAck", {"sessionId": event["sessionId"]})
 
     def __len__(self) -> int:
@@ -50,10 +50,10 @@ class Recorder:
             self._cdp.send("Page.stopScreencast")
 
     def save(self, *paths: Path) -> None:
-        """Write the film in the format of each path (.mp4 or .gif).
+        """Escribir la película en el formato de cada ruta (.mp4 o .gif).
 
-        Chromium only sends a frame when something changes, so each one lasts
-        until the next: that is what the list for ffmpeg says.
+        Chromium solo envía un fotograma cuando algo cambia, así que cada uno dura
+        hasta el siguiente: eso es lo que dice la lista para ffmpeg.
         """
         times = [time for time, _ in self._frames]
         lasting = [b - a for a, b in zip(times, times[1:], strict=False)] + [LAST_FRAME_SECONDS]
@@ -81,7 +81,7 @@ class Recorder:
 
 
 class Traffic:
-    """Every address the page contacts, WebSockets included."""
+    """Todas las direcciones con las que contacta la página, WebSockets incluidos."""
 
     def __init__(self, cdp: CDPSession) -> None:
         self.urls: list[str] = []
@@ -91,12 +91,12 @@ class Traffic:
 
     @property
     def hosts(self) -> set[str]:
-        """Hosts on the network; data: and blob: never leave the browser."""
+        """Los hosts de la red; data: y blob: nunca salen del navegador."""
         return {urlsplit(url).netloc for url in self.urls if not url.startswith(("data:", "blob:"))}
 
 
 class Console:
-    """The errors a developer would see in the console."""
+    """Los errores que vería un desarrollador en la consola."""
 
     def __init__(self, cdp: CDPSession) -> None:
         self.errors: list[str] = []
@@ -111,8 +111,8 @@ class Console:
 
 
 def choose_files(cdp: CDPSession, selector: str, *paths: Path) -> None:
-    """Give real files on disk to an <input type="file">, as the file dialog does."""
-    # Held by reference: a node id dies if Streamlit repaints the form in between.
+    """Dar archivos reales del disco a un <input type="file">, como hace el diálogo de archivos."""
+    # Por referencia: el id de un nodo muere si Streamlit repinta el formulario entremedias.
     found = cdp.send("Runtime.evaluate", {"expression": f"document.querySelector({selector!r})"})
     cdp.send(
         "DOM.setFileInputFiles",

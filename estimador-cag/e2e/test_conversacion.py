@@ -1,4 +1,4 @@
-"""A whole conversation in the browser, and what only the DevTools Protocol lets one check."""
+"""Una conversación entera en el navegador, y lo que solo deja ver el DevTools Protocol."""
 
 import os
 import re
@@ -18,7 +18,7 @@ SPEC = (
     "Las facturas se envían cada noche a SAP Business One.\n"
     "Los socios entran con Keycloak."
 )
-# With E2E_FILM=1 the conversation is typed at human speed and leaves time to read.
+# Con E2E_FILM=1 la conversación se teclea a velocidad humana y deja tiempo para leer.
 FILM = os.getenv("E2E_FILM") == "1"
 
 
@@ -37,7 +37,7 @@ def attach(page: Page, cdp, *paths) -> None:
 
 
 def read(page: Page, *, last: bool = False) -> None:
-    """When filming, go down to the estimation, stay a while and, if more follows, come back."""
+    """Al grabar, bajar a la estimación, quedarse un rato y, si queda conversación, volver."""
     if not FILM:
         return
     page.mouse.move(800, 700)
@@ -53,11 +53,11 @@ def total_of(page: Page):
 
 
 def test_three_turns_with_a_document_and_the_memory_in_sight(form, cdp, model, spec, shot):
-    """The deliverable of the session. It also leaves the film of the conversation."""
+    """El entregable de la sesión. Deja también la película de la conversación."""
     delay, memory, recorder = 18 * FILM, sidebar(form), Recorder(cdp)
     if FILM:
         form.set_viewport_size({"width": 1440, "height": 1000})
-        form.wait_for_timeout(1000)  # or the first frame has the old size
+        form.wait_for_timeout(1000)  # si no, el primer fotograma tiene el tamaño anterior
     with recorder.filming():
         expect(memory.get_by_text("Nombre: —")).to_be_visible()
         choose(form, "Tipo de proyecto", "App móvil")
@@ -81,8 +81,8 @@ def test_three_turns_with_a_document_and_the_memory_in_sight(form, cdp, model, s
         expect(total_of(form)).to_contain_text("290")
         read(form, last=True)
 
-    expect(main(form).get_by_test_id("stExpander")).to_have_count(2)  # the two earlier turns
-    # The document was sent once in each of the two last calls, though it was attached once.
+    expect(main(form).get_by_test_id("stExpander")).to_have_count(2)  # los dos turnos anteriores
+    # El documento va una vez en cada una de las dos últimas llamadas, aunque se adjuntó una.
     assert [call["user"].count("cada noche a SAP") for call in model] == [0, 1, 1]
     assert len(recorder) > 5
     recorder.save(RESULTS / "conversacion.mp4", RESULTS / "conversacion.gif")
@@ -147,11 +147,11 @@ def test_an_impatient_double_click_sends_one_message(form, model):
     expect(main(form).get_by_test_id("stExpander")).to_have_count(0)
 
 
-# --- through the DevTools Protocol ---------------------------------------------------------
+# --- por el DevTools Protocol --------------------------------------------------------------
 
 
 def test_the_browser_only_talks_to_the_form(form, cdp, api_url, form_url, spec):
-    """Neither the API nor the provider: the page knows no key and no address but its own."""
+    """Ni con la API ni con el proveedor: la página no conoce ni key ni otra dirección."""
     traffic = Traffic(cdp)
     form.reload()
     attach(form, cdp, spec)
@@ -180,7 +180,7 @@ def test_it_works_on_a_phone(form, cdp, shot):
     submit(form)
 
     expect(main(form).get_by_role("table")).to_contain_text("12.900")
-    # Nothing sticks out: the page is never wider than the screen.
+    # No sobresale nada: la página nunca es más ancha que la pantalla.
     assert form.evaluate("document.documentElement.scrollWidth") <= 390
 
 

@@ -1,5 +1,5 @@
-"""A conversation with a real model: does it keep the thread, the facts and the documents?
-Skipped unless RUN_LLM_EVAL=1: it needs the API key of `.env` and spends tokens."""
+"""Una conversación con un modelo real: ¿conserva el hilo, los hechos y los documentos?
+Se omite salvo con RUN_LLM_EVAL=1: necesita la API key de `.env` y gasta tokens."""
 
 import pytest
 
@@ -30,14 +30,14 @@ def say(client):
 
 
 def words_of(body: dict) -> str:
-    """Names and contents of the phases, which is what is estimated."""
+    """Los nombres y contenidos de las fases, que es lo que se estima."""
     return " ".join(f"{p['name']} {p['covers']}" for p in body["estimation"]["phases"]).casefold()
 
 
 def test_the_conversation_keeps_the_thread(say):
     first = say(PADEL)
     facts = first["session"]["project_metadata"]
-    assert facts["project_name"] is None  # nobody has named it yet
+    assert facts["project_name"] is None  # nadie le ha puesto nombre todavía
     assert {"Flutter", "Stripe"} <= set(facts["mentioned_technologies"])
 
     second = say("Os adjunto la especificación.", ("spec.pdf", pdf(SPEC)))
@@ -83,7 +83,7 @@ INVOICES = "Las facturas se envian\ncada noche a SAP Business One."
     ("model", "content"),
     [
         ("gpt-4o-mini", pdf(INVOICES)),
-        # gpt-4o-mini can transcribe a scan, but when it estimates it overlooks it (0 of 5).
+        # gpt-4o-mini sabe transcribir un escaneado, pero al estimar lo pasa por alto (0 de 5).
         ("gpt-4o", scan(INVOICES)),
     ],
     ids=["text", "scan"],

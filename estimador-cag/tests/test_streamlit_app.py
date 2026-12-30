@@ -1,7 +1,7 @@
-"""Drives the form interface with Streamlit's AppTest, end to end through the API.
+"""Maneja la interfaz del formulario con el AppTest de Streamlit, de punta a punta por la API.
 
-The interface talks HTTP to the real FastAPI app (in process, through its test
-client) and the real service runs behind it; only the model is a double.
+La interfaz habla HTTP con la app de FastAPI real (en el mismo proceso, a través de
+su cliente de tests) y detrás funciona el servicio real; solo el modelo es un doble.
 """
 
 import json
@@ -30,18 +30,18 @@ SUBMIT, RESET = "Generar estimación", "Nueva conversación"
 
 @pytest.fixture(autouse=True)
 def api_in_process(monkeypatch):
-    """Point the interface at the FastAPI app instead of a server on the network."""
+    """Apuntar la interfaz a la app de FastAPI en vez de a un servidor de la red."""
     monkeypatch.delenv("ESTIMATOR_API_BASE_URL", raising=False)
     monkeypatch.setattr(api_client, "http_client", lambda base_url: TestClient(api))
 
 
 def _prompts(model) -> list[tuple[str, str]]:
-    """The (system, user) pairs that reached the model."""
+    """Los pares (system, user) que llegaron al modelo."""
     return [(call["system"], call["messages"][-1]["content"]) for call in model.calls]
 
 
 def _first_turn(version: str = "v1", **fields) -> tuple[str, str]:
-    """The prompt of the first message of a conversation."""
+    """El prompt del primer mensaje de una conversación."""
     session = Session(ConversationHistory(6))
     return render_estimation_prompt(TurnRequest(**{**BODY, **fields}), version, session)
 
@@ -60,7 +60,7 @@ def _button(app: AppTest, label: str):
 
 
 def _submit(app: AppTest, *files: tuple[str, bytes], **fields: str) -> AppTest:
-    """Fill the form with a message (BODY unless a field says otherwise) and send it."""
+    """Rellenar el formulario con un mensaje (BODY, salvo los campos que se indiquen) y enviarlo."""
     request = {**BODY, **fields}
     if files:
         app.file_uploader[0].set_value([(name, content, "application/octet-stream") for name, content in files])
@@ -86,7 +86,7 @@ def _sidebar_text(app: AppTest) -> str:
     return "\n".join(element.value for element in elements)
 
 
-# --- the form ----------------------------------------------------------------------
+# --- el formulario -----------------------------------------------------------------
 
 
 def test_it_starts_with_an_empty_form_and_no_chat(app):
@@ -149,7 +149,7 @@ def test_the_form_can_ask_for_another_version_of_the_prompt(app, model):
 def test_the_estimation_stays_on_screen_after_another_interaction(app, model):
     _submit(app)
 
-    app.run()  # any rerun: the stream is not read again
+    app.run()  # cualquier nueva ejecución: el streaming no se vuelve a leer
 
     assert ANSWER in _main_text(app)
     assert len(model.calls) == 1
@@ -184,7 +184,7 @@ def test_the_page_says_which_personal_data_was_hidden(app, model):
 
     assert "correos (1)" in app.main.info[0].value
     app.run()
-    assert "correos (1)" in app.main.info[0].value  # it stays with the estimation
+    assert "correos (1)" in app.main.info[0].value  # se queda con la estimación
 
 
 def test_a_refused_description_shows_the_reason(app, model):
@@ -194,7 +194,7 @@ def test_a_refused_description_shows_the_reason(app, model):
     assert model.calls == []
 
 
-# --- the conversation ---------------------------------------------------------------
+# --- la conversación ----------------------------------------------------------------
 
 
 def test_opening_the_page_starts_a_conversation(app):
@@ -211,7 +211,7 @@ def test_each_browser_has_its_own_conversation(app):
 
 def test_the_second_message_continues_the_conversation(app, model):
     _submit(app)
-    assert app.text_area[0].value == ""  # ready for the next one
+    assert app.text_area[0].value == ""  # listo para el siguiente
     assert app.text_area[0].label == "Qué cambia en el proyecto"
 
     _submit(app, description="Sin pagos.")
@@ -293,18 +293,18 @@ def test_a_new_conversation_starts_from_nothing(app, model):
 
 def test_when_the_api_has_forgotten_the_conversation_the_page_says_so_and_starts_another(app, model):
     _submit(app)
-    sessions.clear()  # what a restart of the API does
+    sessions.clear()  # lo que hace un reinicio de la API
 
     app.run()
 
     assert not app.exception
     assert "ya no recuerda esta conversación" in app.main.warning[0].value
-    assert ANSWER in _main_text(app)  # it was paid for: it stays on screen
+    assert ANSWER in _main_text(app)  # se pagó por ella: sigue en pantalla
     _submit(app, description="Sin pagos.")
     assert len(model.calls[-1]["messages"]) == 1 and len(app.error) == 0
 
 
-# --- the API is the only way to the model ------------------------------------------
+# --- la API es el único camino hasta el modelo -------------------------------------
 
 
 def test_the_interface_imports_nothing_from_the_service():
@@ -347,7 +347,7 @@ def test_the_api_address_comes_from_the_environment(monkeypatch):
 
 def test_the_api_address_can_come_from_streamlit_secrets(monkeypatch, tmp_path):
     asked = []
-    monkeypatch.chdir(tmp_path)  # no .env here
+    monkeypatch.chdir(tmp_path)  # aquí no hay .env
     monkeypatch.setattr(
         api_client, "http_client", lambda base_url: asked.append(base_url) or TestClient(api)
     )
@@ -359,7 +359,7 @@ def test_the_api_address_can_come_from_streamlit_secrets(monkeypatch, tmp_path):
     assert asked == ["http://from-secrets.test"]
 
 
-# --- sidebar -----------------------------------------------------------------------
+# --- la barra lateral --------------------------------------------------------------
 
 
 def test_the_sidebar_shows_the_system_prompt_of_the_default_choices(app):
@@ -399,7 +399,7 @@ def test_the_sidebar_shows_the_metrics_of_the_last_call(app, model):
 
     metrics = _metrics(app)
     assert (metrics["Tokens de entrada"], metrics["Tokens de salida"]) == ("800", "90")
-    assert metrics["Coste"] == "0,00035 USD"  # the estimation and the facts, with equal tokens
+    assert metrics["Coste"] == "0,00035 USD"  # la estimación y los hechos, con los mismos tokens
     assert {"Tiempo total", "Primer token"} <= set(metrics)
     assert "**Versión del prompt:** `v1`" in _sidebar_text(app)
 
@@ -419,7 +419,7 @@ def test_an_answer_from_the_cache_is_marked_in_the_sidebar(app, model, redis):
 
     assert len(model.calls) == 1
     assert any("cache" in note.value for note in app.sidebar.info)
-    assert _metrics(app)["Coste"] == "0,00017 USD"  # only the facts
+    assert _metrics(app)["Coste"] == "0,00017 USD"  # solo los hechos
 
 
 def test_an_answer_found_by_its_meaning_says_so(app, model, redis, spending, monkeypatch):
@@ -460,7 +460,7 @@ def test_an_answer_from_the_model_has_no_cache_mark(app, model):
     assert len(app.sidebar.info) == 0
 
 
-# --- sidebar: the day's spend --------------------------------------------------------
+# --- la barra lateral: el gasto del día ----------------------------------------------
 
 
 def test_the_sidebar_shows_the_spend_of_the_day(app):
