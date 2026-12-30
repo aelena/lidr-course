@@ -23,6 +23,7 @@ PRICES: dict[str, Price] = {
     "gpt-4o-mini": Price(0.15, 0.60),
     "gpt-4o": Price(2.50, 10.00),
     "claude-haiku-4-5": Price(1.00, 5.00),
+    "text-embedding-3-small": Price(0.02, 0.00),
 }
 
 # The date a provider appends to a model snapshot: -2024-07-18 or -20251001.

@@ -1,36 +1,35 @@
-"""Builds the CAG prompt and asks the model for an estimation.
+"""Asks the model for the estimation of a request.
 
-The calls themselves go through `app.services.llm_wrapper`, which knows about
-providers, fallback and cache; this module knows about estimations.
+The prompt is rendered by `app.prompts.loader` from the fields of the request;
+the call goes through `app.services.llm_wrapper`; `app.guardrails` watches both
+ends. This module joins them and holds the model to the contract: the answer is
+the JSON of an `Estimation` that fits the request, or the model is told what is
+wrong with it and asked again.
 
-The model writes the estimation as markdown. `app.services.evaluation` reads
-that markdown back to total the hours and to check its structure.
-
-`generate_estimation` answers in one piece, for the HTTP endpoint.
-`stream_estimation` yields the text as the model writes it, for the chat UI.
-Both build the same system prompt and report the same metrics.
+There is one pipeline, `stream_estimation`. It reports progress while the model
+writes and yields the estimation once it is known to be good: text that may yet
+be rejected is never shown. `generate_estimation` is the same, drained.
 """
 
 import time
-from collections.abc import Generator, Iterator, Sequence
+from collections.abc import Generator, Iterator
 from dataclasses import dataclass
-from functools import partial
-from typing import Any, Literal
+from typing import Any
 
 import structlog
+from pydantic import ValidationError
 
 from app.config import get_settings
-from app.context.examples import (
-    ExampleFormat,
-    format_examples_for_prompt,
-    select_examples,
-)
-from app.services import llm_wrapper
+from app.guardrails.input import moderate, screen
+from app.guardrails.output import review, settle
+from app.prompts.loader import DEFAULT_VERSION, render_estimation_prompt
+from app.render import render
+from app.schemas.estimation import EstimationRequest
+from app.schemas.result import Estimation
+from app.services import cache, llm_wrapper, semantic_cache
 from app.services.budget import check_budget, record_spend
-from app.services.evaluation import sum_task_hours
 from app.services.llm_wrapper import (
     Completion,
-    CompletionStream,
     LLMServiceError,
     Message,
     completion_cost,
@@ -39,292 +38,265 @@ from app.services.llm_wrapper import (
 
 log = structlog.get_logger()
 
-DEFAULT_MAX_TOKENS = 4096
-
-# none: the transcription is sent as is.
-# inline_cleaning: the system prompt says how to read a noisy transcription.
-# two_phase: a first LLM call turns the transcription into a requirements list.
-PreprocessingMode = Literal["none", "inline_cleaning", "two_phase"]
-
-# How hard a reasoning model thinks before answering.
-ReasoningEffort = Literal["low", "medium", "high"]
-
-
-# ---------------------------------------------------------------------------
-# Prompt building blocks
-#
-# The two output prompt variants live side by side so they can be compared
-# in the live session (Block 3.4) by editing the ACTIVE_OUTPUT_PROMPT
-# assignment below. Uvicorn `--reload` picks up the change automatically.
-# ---------------------------------------------------------------------------
-
-ROLE = (
-    "You are a senior software consultant with 15+ years of experience in project "
-    "estimation. Your task is to produce a detailed software project estimation based "
-    "on a meeting transcription provided by the user."
-)
-
-# Estimated billing rates of a Spanish software agency; the examples use the same ones.
-RATES = (
-    "Price the work at Spanish market rates, in EUR and excluding VAT: approximately "
-    "55 EUR/hour for development, 45 EUR/hour for UI/UX design, 40 EUR/hour for testing "
-    "and QA, and 60 EUR/hour for analysis, data engineering, data migration and "
-    "third-party integrations. Provide realistic, well-justified numbers."
-)
-
-EXAMPLES_INTRO = (
-    "Below are reference estimations from previous projects. Use them as a guide "
-    "for structure, level of detail, and realistic pricing. Adapt the content to "
-    "match the specific project described in the transcription."
-)
-
-PROMPT_OUTPUT_BASIC = "Generate an estimation for the project described in the transcription."
-
-PROMPT_OUTPUT_STRUCTURED = """\
-Generate the estimation with this exact structure:
-
-## Project summary
-[2-3 sentences describing the project scope and goals]
-
-## Task breakdown
-| Task | Hours | Cost (EUR) |
-[one row per task; cost = hours * the hourly rate of the profile doing it]
-
-## Totals
-- Total hours: [number]
-- Total cost: [number] EUR
-- Recommended team: [composition]
-- Estimated duration: [weeks]
-
-## Risks and assumptions
-- [3-5 bullet points covering technical risks, scope assumptions, and external dependencies]"""
-
-# >>> Block 3.4 live switch: change the right-hand side to PROMPT_OUTPUT_STRUCTURED
-ACTIVE_OUTPUT_PROMPT = PROMPT_OUTPUT_BASIC
-
-INLINE_CLEANING_BLOCK = """\
-The transcription you receive is from a real meeting and may contain:
-- Informal small talk you must ignore
-- Implicit requirements you must surface explicitly
-- Contradictions where you must trust the most recent statement
-- Non-technical jargon you must interpret
-
-Extract ONLY the functional and technical requirements relevant to the estimation."""
-
-EXTRACTION_SYSTEM_PROMPT = (
-    "You are an analyst. Read the meeting transcription and produce a clean, "
-    "deduplicated bullet list of functional requirements, non-functional "
-    "requirements, integrations, constraints and explicit deadlines. Ignore "
-    "fillers, divagations and off-topic remarks. Output Markdown only."
-)
+MAX_TOKENS = 4096
+# Appears once per phase in the JSON the model is writing (inside a text it would be escaped).
+PHASE_MARK = '"hours"'
 
 
 @dataclass(frozen=True)
-class GenerationOptions:
-    """Per-request knobs that drive prompt construction and the LLM call."""
+class Progress:
+    """How far the model is: figures only, because nothing it wrote has been checked yet."""
 
-    preprocessing: PreprocessingMode = "none"
-    example_format: ExampleFormat = "markdown"
-    num_examples: int = 3
-    use_examples: bool = True
-    model: str | None = None
-    max_tokens: int = DEFAULT_MAX_TOKENS
-    reasoning_effort: ReasoningEffort | None = None
+    attempt: int
+    phases: int
+
+
+@dataclass(frozen=True)
+class Answer:
+    """A good estimation and what it took to get it."""
+
+    estimation: Estimation
+    completions: tuple[Completion, ...]
+    costs: tuple[float | None, ...]
+    first_token_ms: int | None
+    warnings: tuple[str, ...] = ()  # what the model was asked to fix and did not
+
+
+# What a stream yields: progress, then the text. The return value is the result.
+Pipeline = Generator[Progress | str, None, dict[str, Any]]
 
 
 # ---------------------------------------------------------------------------
-# System prompt construction
+# Holding the model to the contract
 # ---------------------------------------------------------------------------
 
 
-def build_system_prompt(
-    example_format: ExampleFormat = "markdown",
-    num_examples: int = 3,
-    use_examples: bool = True,
-    inline_cleaning: bool = False,
-) -> str:
-    """Assemble the system prompt with role, rates, output spec and (optionally) examples."""
-    examples = (
-        format_examples_for_prompt(select_examples(num_examples), example_format)
-        if use_examples
-        else ""
-    )
-    sections = (
-        ROLE,
-        INLINE_CLEANING_BLOCK if inline_cleaning else "",
-        RATES,
-        ACTIVE_OUTPUT_PROMPT,
-        f"{EXAMPLES_INTRO}\n\n{examples}" if examples else "",
-    )
-    return "\n\n".join(filter(None, sections))
+def read(text: str, request: EstimationRequest) -> tuple[Estimation | None, list[str]]:
+    """The estimation a model wrote, if it can be used, and everything wrong with it."""
+    # A model without structured output may wrap the JSON in a code fence.
+    body = text.strip().removeprefix("```json").removeprefix("```").removesuffix("```")
+    try:
+        estimation = settle(Estimation.model_validate_json(body), request)
+    except ValidationError as error:
+        return None, [
+            f"{'.'.join(map(str, e['loc'])) or 'answer'}: {e['msg']}" for e in error.errors()
+        ]
+    blocking, fixable = review(estimation, request)
+    return None if blocking else estimation, blocking + fixable
 
 
-def system_prompt_for(opts: GenerationOptions) -> str:
-    """The system prompt a call with these options sends."""
-    return build_system_prompt(
-        example_format=opts.example_format,
-        num_examples=opts.num_examples,
-        use_examples=opts.use_examples,
-        inline_cleaning=opts.preprocessing == "inline_cleaning",
-    )
+def _correction(completion: Completion, problems: list[str]) -> list[Message]:
+    """The two turns that send an answer back to the model with what is wrong with it."""
+    cut = "It was cut off at the length limit: be briefer.\n" if completion.finish_reason == "length" else ""
+    listed = "\n".join(f"- {problem}" for problem in problems)
+    return [
+        {"role": "assistant", "content": completion.text or "(empty)"},
+        {
+            "role": "user",
+            "content": f"That answer cannot be used.\n{cut}{listed}\n"
+            "Return the whole JSON object again with this corrected and the rest unchanged.",
+        },
+    ]
 
 
-def _drain(stream: CompletionStream) -> Completion:
-    """Run a stream to its end, discarding the deltas."""
+def _elapsed_ms(t0: float) -> int:
+    return round((time.perf_counter() - t0) * 1000)
+
+
+def _watch(
+    deltas: llm_wrapper.CompletionStream, attempt: int, t0: float
+) -> Generator[Progress, None, tuple[Completion, int | None]]:
+    """Turn the text of a model into progress; return the completion and when it started."""
+    text, phases, started = "", -1, None
     while True:
         try:
-            next(stream)
+            text += next(deltas)
         except StopIteration as done:
-            return done.value
+            return done.value, started
+        started = _elapsed_ms(t0) if started is None else started
+        if (written := text.count(PHASE_MARK)) != phases:
+            phases = written
+            yield Progress(attempt, phases)
 
 
-def _user(content: str) -> list[Message]:
-    return [{"role": "user", "content": content}]
+def _ask(
+    request: EstimationRequest, model: str, system: str, messages: list[Message], t0: float
+) -> Generator[Progress, None, Answer]:
+    """Ask until the answer is good, at most `LLM_REPAIRS` times more than once.
 
+    When the attempts run out, the last answer is taken if it is usable.
+    """
+    completions, costs, first_token_ms = (), (), None
+    last = get_settings().llm_repairs + 1
+    for attempt in range(1, last + 1):
+        completion, started = yield from _watch(
+            llm_wrapper.stream(
+                model, system, messages, max_tokens=MAX_TOKENS, response_format=Estimation
+            ),
+            attempt,
+            t0,
+        )
+        first_token_ms = started if attempt == 1 else first_token_ms
+        cost = completion_cost(completion, model)
+        record_spend(cost, model=completion.model or model)  # a rejected answer is paid for too
+        completions, costs = (*completions, completion), (*costs, cost)
 
-# ---------------------------------------------------------------------------
-# Main entrypoints
-# ---------------------------------------------------------------------------
-
-
-def _log_start(model: str, opts: GenerationOptions, **extra: Any) -> None:
-    log.info(
-        "generating_estimation",
-        model=model,
-        preprocessing=opts.preprocessing,
-        example_format=opts.example_format,
-        num_examples=opts.num_examples,
-        use_examples=opts.use_examples,
-        max_tokens=opts.max_tokens,
-        reasoning_effort=opts.reasoning_effort,
-        **extra,
+        estimation, problems = read(completion.text, request)
+        if estimation and (not problems or attempt == last):
+            return Answer(estimation, completions, costs, first_token_ms, tuple(problems))
+        log.warning("estimation_rejected", attempt=attempt, problems=problems)
+        messages = [*messages, *_correction(completion, problems)]
+    raise LLMServiceError(
+        f"The model returned no usable estimation in {len(completions)} attempts: "
+        + "; ".join(problems)
     )
 
 
-def _requirements(extraction: Completion | None) -> str | None:
-    """The requirements list of a two-phase extraction, if there was one."""
-    if extraction and not extraction.text.strip():
-        raise LLMServiceError("The model extracted no requirements")
-    return extraction.text.strip() if extraction else None
+# ---------------------------------------------------------------------------
+# The pipeline
+# ---------------------------------------------------------------------------
 
 
-def _total_cost(calls: Sequence[Completion], asked: str) -> float | None:
-    """Cost of all the calls of a request; None as soon as one of them has no known price."""
-    costs = [completion_cost(call, asked) for call in calls]
+def _result(
+    request: EstimationRequest, version: str, estimation: Estimation, model: str, t0: float,
+    **metrics: Any,
+) -> dict[str, Any]:  # fmt: skip
+    """What a request reports: the estimation, the prompt that produced it and what it cost."""
+    metrics = {
+        "prompt_version": version,
+        "model": model,
+        "provider": provider_of(model),
+        "finish_reason": "stop",
+        "attempts": 0,
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "latency_ms": _elapsed_ms(t0),
+        "cost_usd": 0.0,
+        "cache_hit": False,
+        "cache": None,
+        "similarity": None,
+        "warnings": [],
+        **metrics,
+    }
+    log.info("estimation_generated", **metrics)
+    return {"text": render(estimation, request), "estimation": estimation, **metrics}
+
+
+def _total(costs: tuple[float | None, ...]) -> float | None:
+    """The sum of some costs; unknown as soon as one of them is."""
     return None if None in costs else round(sum(costs), 8)
 
 
-def _build_result(
-    asked: str,
-    extraction: Completion | None,
-    completion: Completion,
-    t0: float,
-    **extra: Any,
-) -> dict[str, Any]:
-    estimation = completion.text.strip()
-    if not estimation:
-        raise LLMServiceError("The model returned an empty estimation")
-    calls = [call for call in (extraction, completion) if call]
-    model = completion.model or asked  # the fallback may have answered
-    result = {
-        "estimation": estimation,
-        "model": model,
-        "provider": provider_of(model),
-        "finish_reason": completion.finish_reason,
-        "total_hours": sum_task_hours(estimation),
-        "input_tokens": sum(call.input_tokens for call in calls),
-        "output_tokens": sum(call.output_tokens for call in calls),
-        "latency_ms": round((time.perf_counter() - t0) * 1000),
-        "cost_usd": _total_cost(calls, asked),
-        "cache_hit": completion.cache_hit,
-        "extracted_requirements": _requirements(extraction),
-        **extra,
+def _spent(answer: Answer, searched: tuple[float | None, ...]) -> dict[str, Any]:
+    """The metrics of an answer, with every attempt added up, and the cost of the search before it."""
+    return {
+        "finish_reason": answer.completions[-1].finish_reason,
+        "attempts": len(answer.completions),
+        "input_tokens": sum(c.input_tokens for c in answer.completions),
+        "output_tokens": sum(c.output_tokens for c in answer.completions),
+        "cost_usd": _total(searched + answer.costs),
+        "first_token_ms": answer.first_token_ms,
+        "warnings": list(answer.warnings),
     }
-    record_spend(result["cost_usd"], model=model)
-    log.info(
-        "estimation_generated",
-        **{key: result[key] for key in result if key not in ("estimation", "extracted_requirements")},
+
+
+def _pipeline(
+    request: EstimationRequest, version: str, system: str, messages: list[Message],
+    masked: dict[str, int],
+) -> Pipeline:  # fmt: skip
+    asked, t0 = get_settings().llm_model, time.perf_counter()
+
+    def question(*messages: Message) -> str:
+        return cache.cache_key(
+            system, messages, asked, max_tokens=MAX_TOKENS, schema=Estimation.model_json_schema()
+        )
+
+    def reuse(stored: dict[str, Any], kind: str, **metrics: Any) -> dict[str, Any]:
+        return _result(
+            request, version, Estimation(**stored["estimation"]), stored["model"], t0,
+            cache_hit=True, cache=kind, first_token_ms=_elapsed_ms(t0), masked=masked, **metrics,
+        )  # fmt: skip
+
+    # The cheapest first: an exact match is free, so not even the budget is checked.
+    key = question(user := messages[0])
+    if stored := cache.read(key):
+        result = reuse(stored, "exact")
+        yield result["text"]
+        return result
+
+    check_budget()
+    moderate(request)  # a cached question already went through it
+
+    # All that shapes the answer except the description, which is compared by its meaning.
+    bucket = question({**user, "content": user["content"].replace(request.description, "")})
+    found = semantic_cache.lookup(bucket, request.description)
+    for cost in found.costs:
+        record_spend(cost)
+    if found.hit:
+        cache.write(key, found.hit.answer)  # the next time, this wording is an exact match
+        result = reuse(
+            found.hit.answer, "semantic",
+            similarity=found.hit.similarity, cost_usd=_total(found.costs),
+        )  # fmt: skip
+        yield result["text"]
+        return result
+
+    answer = yield from _ask(request, asked, system, messages, t0)
+    model = answer.completions[-1].model or asked  # the fallback may have answered
+    if not answer.warnings:  # one that could be better deserves another try
+        stored = {"estimation": answer.estimation.model_dump(mode="json"), "model": model}
+        cache.write(key, stored)
+        semantic_cache.store(bucket, request.description, found.vector, stored)
+    result = _result(
+        request, version, answer.estimation, model, t0, masked=masked, **_spent(answer, found.costs)
     )
+    yield result["text"]
     return result
 
 
-async def generate_estimation(
-    transcription: str, opts: GenerationOptions | None = None
-) -> dict[str, Any]:
-    """Generate a software estimation from a meeting transcription using the configured LLM."""
-    check_budget()
-    opts = opts or GenerationOptions()
-    model = opts.model or get_settings().llm_model
-    complete = partial(llm_wrapper.complete, model, max_tokens=opts.max_tokens)
-    t0 = time.perf_counter()
-
-    _log_start(model, opts)
-
-    extraction = (
-        await complete(EXTRACTION_SYSTEM_PROMPT, _user(transcription))
-        if opts.preprocessing == "two_phase"
-        else None
-    )
-    completion = await complete(
-        system_prompt_for(opts),
-        _user(_requirements(extraction) or transcription),
-        reasoning_effort=opts.reasoning_effort,
-    )
-    return _build_result(model, extraction, completion, t0)
-
-
 class EstimationStream:
-    """The text deltas of an estimation, as the model writes them.
+    """The progress of an estimation and, at the end, its text.
 
-    Once iterated to the end, `result` holds the same dict that
-    `generate_estimation` returns, plus `first_token_ms`.
+    Once iterated to the end, `result` holds the dict `generate_estimation` returns.
     """
 
-    def __init__(self, deltas: Generator[str, None, dict[str, Any]]) -> None:
-        self._deltas = deltas
+    def __init__(self, pipeline: Pipeline) -> None:
+        self._pipeline = pipeline
         self.result: dict[str, Any] | None = None
 
-    def __iter__(self) -> Iterator[str]:
-        self.result = yield from self._deltas
+    def __iter__(self) -> Iterator[Progress | str]:
+        self.result = yield from self._pipeline
 
 
 def stream_estimation(
-    messages: Sequence[Message], opts: GenerationOptions | None = None
+    request: EstimationRequest, version: str = DEFAULT_VERSION
 ) -> EstimationStream:
-    """Stream the answer to a conversation whose last message is the user's.
+    """Stream the estimation of a request.
 
-    Earlier turns travel after the system prompt, so the user can follow up on
-    an estimation. Nothing is sent to the provider until the stream is iterated.
+    The request is screened and the prompt rendered here, so a refused request
+    or an unknown version fails before any event is sent. Nothing reaches the
+    provider until the stream is iterated.
     """
-    return EstimationStream(_estimation_deltas(list(messages), opts or GenerationOptions()))
-
-
-def _estimation_deltas(
-    messages: list[Message], opts: GenerationOptions
-) -> Generator[str, None, dict[str, Any]]:
-    check_budget()  # runs when iteration starts: nothing has been sent yet
-    model = opts.model or get_settings().llm_model
-    stream = partial(llm_wrapper.stream, model, max_tokens=opts.max_tokens)
-    t0 = time.perf_counter()
-    _log_start(model, opts, turns=len(messages), streaming=True)
-
-    extraction = (
-        _drain(stream(EXTRACTION_SYSTEM_PROMPT, messages[-1:]))
-        if opts.preprocessing == "two_phase"
-        else None
+    request, masked = screen(request)
+    system, user = render_estimation_prompt(request, version)
+    log.info(
+        "generating_estimation",
+        prompt_version=version,
+        project_type=request.project_type,
+        detail_level=request.detail_level,
+        output_format=request.output_format,
+        description_chars=len(request.description),
     )
-    if requirements := _requirements(extraction):
-        messages = [*messages[:-1], {**messages[-1], "content": requirements}]
+    return EstimationStream(
+        _pipeline(request, version, system, [{"role": "user", "content": user}], masked)
+    )
 
-    first_token_ms = None
-    deltas = stream(system_prompt_for(opts), messages, reasoning_effort=opts.reasoning_effort)
-    while True:
-        try:
-            delta = next(deltas)
-        except StopIteration as done:
-            completion = done.value
-            break
-        if first_token_ms is None:
-            first_token_ms = round((time.perf_counter() - t0) * 1000)
-        yield delta
-    return _build_result(model, extraction, completion, t0, first_token_ms=first_token_ms)
+
+def generate_estimation(
+    request: EstimationRequest, version: str = DEFAULT_VERSION
+) -> dict[str, Any]:
+    """Estimate the project of a request with the given version of the prompt."""
+    stream = stream_estimation(request, version)
+    for _ in stream:
+        pass
+    return stream.result

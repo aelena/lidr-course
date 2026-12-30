@@ -6,33 +6,17 @@ import pytest
 
 from app import problems
 from app.config import Settings
-from app.context.examples import ESTIMATION_EXAMPLES
-from app.services import budget, llm_service
-from app.services.llm_service import Completion
+from app.services import budget
+from tests.conftest import BODY
 
 ESTIMATE, STREAM, USAGE = "/api/v1/estimate", "/api/v1/estimate/stream", "/api/v1/usage"
-BASIC = ESTIMATION_EXAMPLES[0]["estimation"]
-BODY = {"transcription": "Una reunión"}
 CALL_COST = 0.000174  # 800 input and 90 output tokens of gpt-4o-mini
 
 
 @pytest.fixture
-def provider_calls(monkeypatch) -> list[str]:
-    """Answer every provider call, complete or streamed, and record its model."""
-    calls = []
-
-    async def fake_complete(model, system, messages, *, max_tokens, reasoning_effort=None):
-        calls.append(model)
-        return Completion(BASIC, "stop", 800, 90)
-
-    def fake_stream(model, system, messages, *, max_tokens, reasoning_effort=None):
-        calls.append(model)
-        yield BASIC
-        return Completion(BASIC, "stop", 800, 90)
-
-    monkeypatch.setattr(llm_service.llm_wrapper, "complete", fake_complete)
-    monkeypatch.setattr(llm_service.llm_wrapper, "stream", fake_stream)
-    return calls
+def provider_calls(model) -> list[dict]:
+    """The calls that reach the provider."""
+    return model.calls
 
 
 @pytest.fixture
@@ -80,8 +64,12 @@ def test_the_done_event_carries_the_cost_of_the_call(client, provider_calls):
     assert data["cost_usd"] == CALL_COST
 
 
-def test_a_model_without_a_price_answers_with_a_null_cost(client, provider_calls):
-    response = client.post(ESTIMATE, json={**BODY, "model": "otro"})
+def test_a_model_without_a_price_answers_with_a_null_cost(
+    client, provider_calls, spending, monkeypatch
+):
+    monkeypatch.setattr(spending, "llm_model", "otro")
+
+    response = client.post(ESTIMATE, json=BODY)
 
     assert response.status_code == 200
     assert response.json()["cost_usd"] is None

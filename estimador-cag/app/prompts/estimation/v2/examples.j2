@@ -1,0 +1,17 @@
+<examples>
+Estimations of past projects of the agency, as the JSON you must return. Take from them the structure, the size of the phases and the tone; do not copy their numbers.
+{% if detail_level == "summary" %}
+Some have more phases than you may use: group yours.
+{% endif %}
+
+{% for example in examples %}
+<example number="{{ loop.index }}">
+<project_description>
+{{ example.description }}
+</project_description>
+<estimation>
+{{ example.estimation.at(detail_level).as_written() }}
+</estimation>
+</example>
+{% endfor %}
+</examples>

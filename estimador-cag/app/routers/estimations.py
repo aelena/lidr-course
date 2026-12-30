@@ -1,76 +1,74 @@
 from collections.abc import Iterator
+from dataclasses import asdict
+from enum import StrEnum
 
 import structlog
 from fastapi import APIRouter, Request
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 
 from app.config import get_settings
-from app.context.examples import render_estimation, select_examples, total_cost, total_hours
-from app.problems import PROBLEM_RESPONSES, budget_exceeded_problem, llm_provider_problem
+from app.problems import PROBLEM_RESPONSES, SERVICE_PROBLEMS
+from app.prompts.loader import (
+    DEFAULT_VERSION,
+    load_examples,
+    prompt_versions,
+    render_estimation_prompt,
+)
 from app.schemas.estimation import (
+    DetailLevel,
     EstimationRequest,
     EstimationResponse,
+    OutputFormat,
+    ProjectType,
     PromptContext,
-    StreamEstimationRequest,
+    StreamSummary,
     Usage,
 )
 from app.services import budget
-from app.services.budget import BudgetExceededError
-from app.services.evaluation import evaluate_estimation_structure
 from app.services.llm_service import (
-    GenerationOptions,
-    LLMServiceError,
+    Progress,
     generate_estimation,
     stream_estimation,
-    system_prompt_for,
 )
 
 log = structlog.get_logger()
 
 router = APIRouter(prefix="/api/v1", tags=["estimations"], responses=PROBLEM_RESPONSES)
 
-
-def _options(request: EstimationRequest) -> GenerationOptions:
-    return GenerationOptions(
-        preprocessing=request.preprocessing,
-        example_format=request.example_format,
-        num_examples=request.num_examples,
-        use_examples=request.use_examples,
-        model=request.model,
-        max_tokens=request.max_tokens,
-        reasoning_effort=request.reasoning_effort,
-    )
-
-
-def _validation(request: EstimationRequest, result: dict) -> dict | None:
-    return (
-        evaluate_estimation_structure(result["estimation"], result["finish_reason"])
-        if request.evaluate
-        else None
-    )
+# The versions found on disk when the API starts: one of them, or a 422.
+PromptVersion = StrEnum("PromptVersion", {version: version for version in prompt_versions()})
+DEFAULT_PROMPT = PromptVersion(DEFAULT_VERSION)
 
 
 @router.get("/context", response_model=PromptContext)
-def read_prompt_context() -> PromptContext:
-    """Show the system prompt and the past estimations a default request sends.
+def read_prompt_context(
+    project_type: ProjectType = ProjectType.WEB_SAAS,
+    detail_level: DetailLevel = DetailLevel.MEDIUM,
+    output_format: OutputFormat = OutputFormat.PHASES_TABLE,
+    prompt_version: PromptVersion = DEFAULT_PROMPT,
+) -> PromptContext:
+    """Show the system message a request with these choices sends, and its examples.
 
-    Read-only: it lets a client display the CAG context without importing the service.
+    Read-only: it lets a client display the prompt without importing the service.
+    The system message never holds the description, so none is needed here.
     """
-    options, settings = GenerationOptions(), get_settings()
-    examples = select_examples(options.num_examples) if options.use_examples else []
+    settings = get_settings()
+    choices = EstimationRequest.model_construct(
+        description="",
+        project_type=project_type,
+        detail_level=detail_level,
+        output_format=output_format,
+    )
+    system_prompt, _ = render_estimation_prompt(choices, prompt_version)
     return PromptContext(
         provider=settings.llm_provider,
-        model=options.model or settings.llm_model,
-        system_prompt=system_prompt_for(options),
+        model=settings.llm_model,
+        prompt_version=prompt_version,
+        prompt_versions=list(PromptVersion),
+        system_prompt=system_prompt,
         examples=[
-            {
-                "title": example["title"],
-                "meeting_summary": example["meeting_summary"],
-                "estimation": render_estimation(example),
-                "total_hours": total_hours(example),
-                "total_cost_eur": total_cost(example),
-            }
-            for example in examples
+            {"description": example.description, **example.estimation.model_dump()}
+            for example in load_examples(version=prompt_version)
         ],
     )
 
@@ -85,51 +83,51 @@ def read_usage() -> Usage:
 
 
 @router.post("/estimate", response_model=EstimationResponse)
-async def create_estimation(request: EstimationRequest) -> EstimationResponse:
-    """Receive a meeting transcription and return a software project estimation.
+def create_estimation(
+    request: EstimationRequest, prompt_version: PromptVersion = DEFAULT_PROMPT
+) -> EstimationResponse:
+    """Estimate the project a request describes.
 
-    Neither a provider failure nor a spent budget is caught here: they become
-    502 and 429 problem responses.
+    `estimation` is the estimation as data; `text`, the same in Markdown and in
+    the requested layout. `prompt_version` picks the templates of the prompt.
+    Nothing that goes wrong is caught here: a guardrail, a spent budget and a
+    provider failure become 400, 429 and 502 problem responses.
     """
-    result = await generate_estimation(request.transcription, _options(request))
-    return EstimationResponse(**result, validation=_validation(request, result))
+    return EstimationResponse(**generate_estimation(request, prompt_version))
 
 
 @router.post("/estimate/stream", response_class=EventSourceResponse)
 def stream_estimation_events(
-    request: StreamEstimationRequest, http_request: Request
+    request: EstimationRequest,
+    http_request: Request,
+    prompt_version: PromptVersion = DEFAULT_PROMPT,
 ) -> Iterator[ServerSentEvent]:
-    """Stream a software project estimation as Server-Sent Events.
+    """Stream the estimation of a request as Server-Sent Events.
 
     The data of every event is JSON:
 
-    - `token`: a string with the next piece of the estimation.
-    - `done`: the fields of the `/estimate` response except `estimation`, plus
+    - `progress`: `attempt` and `phases`, how many phases the model has written so
+      far. `attempt` goes up when an answer is rejected and the model corrects it.
+    - `token`: a string with the next piece of the estimation. Today there is one,
+      with the whole text: nothing is shown before it has been validated.
+    - `done`: the fields of the `/estimate` response except `text`, plus
       `first_token_ms`. It is the last event of a successful stream.
-    - `error`: a problem object (RFC 9457) when the provider fails or the daily
-      budget is spent. The HTTP status is already 200 by then, so this event is
+    - `error`: a problem object (RFC 9457) when a guardrail refuses the request, the
+      daily budget is spent or the provider fails. The HTTP status is already 200 by then, so this event is
       how a failure is reported.
     """
-    conversation = [
-        *(turn.model_dump() for turn in request.history),
-        {"role": "user", "content": request.transcription},
-    ]
-    stream = stream_estimation(conversation, _options(request))
     try:
-        for delta in stream:
-            yield ServerSentEvent(event="token", data=delta)
-    except LLMServiceError as exc:
-        log.error("estimation_stream_error", error=str(exc))
-        yield ServerSentEvent(event="error", data=llm_provider_problem(exc, http_request.url.path))
-        return
-    except BudgetExceededError as exc:
-        yield ServerSentEvent(
-            event="error", data=budget_exceeded_problem(exc, http_request.url.path)
-        )
+        stream = stream_estimation(request, prompt_version)
+        for step in stream:
+            yield (
+                ServerSentEvent(event="progress", data=asdict(step))
+                if isinstance(step, Progress)
+                else ServerSentEvent(event="token", data=step)
+            )
+    except tuple(SERVICE_PROBLEMS) as exc:
+        log.warning("estimation_stream_error", error_type=type(exc).__name__, error=str(exc))
+        problem = SERVICE_PROBLEMS[type(exc)](exc, http_request.url.path)
+        yield ServerSentEvent(event="error", data=problem)
         return
 
-    result = stream.result
-    summary = {key: value for key, value in result.items() if key != "estimation"}
-    yield ServerSentEvent(
-        event="done", data={**summary, "validation": _validation(request, result)}
-    )
+    yield ServerSentEvent(event="done", data=StreamSummary(**stream.result).model_dump(mode="json"))
