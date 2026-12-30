@@ -1087,6 +1087,9 @@ estimador-cag/
 ├── docs/sesiones/            # Enunciado y criterios de aceptación de cada sesión
 ├── docs/capturas/            # Capturas y vídeo de la página, sacados de los tests en el navegador
 ├── tests/                   # Tests unitarios y de integración: no abren navegador ni llaman al modelo
+├── evals/
+│   ├── metrics.py           # La forma común de una métrica
+│   └── stress/              # Prueba de carga: escenarios, adjuntos, métricas, runner, datos e informe
 ├── e2e/                     # Tests en un navegador real, con Playwright y CDP; graban el vídeo
 ├── .env.example
 ├── docker-compose.yml       # Redis para desarrollo local
@@ -1137,6 +1140,7 @@ Los tests vacían esa base de datos antes y después de usarla. Por eso tiene qu
 | `test_sessions.py`, `test_conversation.py` | La ventana, la memoria y la caducidad; y conversaciones completas por la API con `httpx.AsyncClient`: qué viaja en cada turno, qué se recuerda y qué pasa cuando algo falla |
 | `test_anchors.py` | Qué frases se conservan literales y cuáles no comprometen a nadie |
 | `test_tiers.py` | Qué señales deciden para quién se escribe, cuáles no y en qué orden |
+| `test_stress_metrics.py`, `test_stress_runner.py`, `test_stress_report.py` | La [prueba de carga](#prueba-de-carga): presupuestos, deriva de la memoria, escenarios y PDFs; el runner contra la API con el modelo simulado, y las tablas del informe |
 | `test_boss.py` | Qué es un defecto, qué decide el boss y el bucle entero, con un actor y un crítico que son funciones del test |
 | `test_attachments.py` | Los dos caminos de los adjuntos y todas las formas en que un archivo puede estar mal. Los PDF y los Word se generan en el momento (`tests/files.py`) |
 | `test_problems.py`, `test_health.py` | Formato de los errores y estado del servicio |
@@ -1201,6 +1205,18 @@ Un test de plantilla dice qué prompt se envía, no si ese prompt produce buenas
 ```bash
 RUN_LLM_EVAL=1 uv run pytest tests/test_live_model.py tests/test_live_conversation.py
 ```
+
+### Prueba de carga
+
+`evals/stress/` mide hasta dónde aguanta el diseño actual, que mete todo el proyecto en el contexto: tres conversaciones de veinte turnos, adjuntos de 0 a 100 KB y varias conversaciones a la vez. El resultado y su lectura están en **[evals/stress/REPORT.md](evals/stress/REPORT.md)**, con los datos en [results.csv](evals/stress/results.csv).
+
+```bash
+uv run python -m evals.stress.run --scenarios growing --attachment-sizes 0 --repeats 1 --turns 3   # una prueba corta, en este proceso
+uv run python -m evals.stress.run --http http://127.0.0.1:8000                                     # entera: 900 turnos
+uv run python -m evals.stress.report                                                               # las tablas del informe
+```
+
+**Llama al modelo real**: la campaña entera cuesta unos 2,35 USD y tarda unos 25 minutos con `--concurrency 12`. Hay que ejecutarla con `REDIS_URL` vacía; con Redis, las repeticiones medirían la cache. La campaña corta escribe por defecto en `results.csv`: usa `--output` para no pisar los datos del informe.
 
 ## Contribuir
 

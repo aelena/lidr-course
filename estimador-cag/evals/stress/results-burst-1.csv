@@ -1,0 +1,7 @@
+scenario,attachment_kb,repeat,turn_index,session_id,enriched_transcript_chars,attachments_total_chars,messages_in_window,anchors_count,summary_chars,tokens_in,tokens_out,cost_usd,latency_ms,cache_hit_kind,last_resolved_tier,attempts,estimation_ms,client_ms,failed_tries,latency_budget,cost_budget,memory_drift,fact_recall,reachable_recall,facts_lost,attachment_recall,old_fact_in,new_fact_in
+growing,0,1,1,e6652af3-3900-4ede-9e8e-de764f3afd5a,165,0,2,0,0,2591,217,0.0006909,5303,none,default,1,3805,5309,0,1,1,,,,,,,
+growing,0,2,1,c148dac5-4ccb-471f-a187-56e8420ffb86,165,0,2,0,0,2591,223,0.0006966,4967,none,default,1,3553,4973,0,1,1,,,,,,,
+growing,0,3,1,2525c046-f3ee-4d59-94e9-894303129ffd,165,0,2,0,0,2591,242,0.00071325,5380,none,default,1,4055,5385,0,1,1,,,,,,,
+growing,0,4,1,58d77213-e18f-40d9-b689-8893d3f09ff1,165,0,2,0,0,2591,253,0.0007209,5988,none,default,1,4410,5991,0,1,1,,,,,,,
+growing,0,5,1,1b5cd7f7-519a-4b3a-a036-56e3301689c2,165,0,2,0,0,2591,209,0.0006849,5300,none,default,1,3958,5305,0,1,1,,,,,,,
+growing,0,6,1,bd5176f0-39ac-4291-8e35-c15bb6c0fe1f,165,0,2,0,0,2591,227,0.0006984,7728,none,default,1,6347,7732,0,1,1,,,,,,,
