@@ -11,14 +11,14 @@ docs/sesiones/
 
 ## Rutina de cada sesión
 
-1. **Rama.** Crear la rama de la sesión a partir de la anterior.
+1. **Rama.** Crear la rama de la sesión a partir de `estimador-cag`, con la anterior ya incorporada, y cambiar la rama en la URL del badge de tests.
 2. **Enunciado.** Guardar el enunciado en `sesion-NN/enunciado.md` antes de escribir código.
 3. **Criterios de aceptación.** Escribir `sesion-NN/criterios-de-aceptacion.md` con tres orígenes:
    - los criterios de éxito y requisitos del enunciado;
    - lo que añade la solución de referencia del curso para esa sesión (ver abajo), separando lo que se hace ahora de lo que se deja para la clase en vivo;
    - lo que se acuerde además.
 4. **Trabajo.** Cada criterio se cierra con un commit propio y con un test que lo compruebe siempre que se pueda. El README del proyecto se actualiza en el mismo commit.
-5. **Cierre.** La rama está terminada cuando todos los criterios no aplazados están cumplidos, con la evidencia anotada.
+5. **Cierre.** La rama está terminada cuando todos los criterios no aplazados están cumplidos, con la evidencia anotada. Su pull request se incorpora a `estimador-cag` con "Create a merge commit", no con squash: con squash, la rama siguiente da conflictos falsos.
 
 ## Solución de referencia
 
