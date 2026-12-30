@@ -850,7 +850,7 @@ flowchart LR
 
 El `docker-compose.yml` arranca un Redis que solo escucha en esta máquina (`127.0.0.1:6379`) y guarda sus datos en un volumen. La API y el formulario siguen ejecutándose con `uv`, fuera de Docker.
 
-Las dos caches están comprobadas contra un Redis simulado en memoria (`fakeredis`), en los tests y con el modelo real. No se han medido todavía contra un Redis real.
+Las dos caches y el gasto del día están comprobados contra un Redis 8 real, además del simulado de los tests. Con la API en marcha y el modelo real: la segunda petición idéntica tarda centésimas de segundo en lugar de unos ocho segundos, las respuestas y el gasto siguen ahí después de reiniciar la API y también Redis, y con Redis parado la petición se atiende igual. Lo que se gasta mientras Redis está caído se cuenta en la memoria del proceso y no se suma después al de Redis.
 
 ### Cache semántica
 
@@ -1107,6 +1107,15 @@ uv run pytest tests/prompts  # solo las plantillas del prompt: menos de un segun
 ```
 
 Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un doble, así que no necesitan API key ni consumen tokens. Tampoco necesitan Redis: usan `fakeredis`.
+
+Los que usan Redis se pueden pasar además contra uno de verdad. Con `TEST_REDIS_URL`, cada uno se ejecuta dos veces, con el simulado y con el real, y así se ve si `fakeredis` se comporta distinto:
+
+```bash
+docker compose up -d
+TEST_REDIS_URL=redis://127.0.0.1:6379/15 uv run pytest
+```
+
+Los tests vacían esa base de datos antes y después de usarla. Por eso tiene que ser una distinta de la `0`, que es la de la aplicación; con la `0` no arrancan. En GitHub Actions se ejecutan siempre de las dos formas.
 
 | Tests | Qué comprueban |
 |---|---|

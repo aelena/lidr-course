@@ -21,6 +21,7 @@ from types import SimpleNamespace
 import fakeredis
 import pytest
 from fastapi.testclient import TestClient
+from redis import Redis
 
 from app.config import get_settings
 from app.main import app
@@ -155,14 +156,35 @@ def make_request():
     return lambda **fields: EstimationRequest(**{**BODY, **fields})
 
 
-@pytest.fixture
-def redis(monkeypatch):
-    """Un Redis que vive en el test, en lugar del que abriría REDIS_URL."""
-    fake = fakeredis.FakeRedis(decode_responses=True)
-    monkeypatch.setattr(cache, "get_redis", lambda: fake)
-    monkeypatch.setattr(budget, "get_redis", lambda: fake)
-    monkeypatch.setattr(semantic_cache, "get_redis", lambda: fake)
-    return fake
+# Con un Redis de verdad aquí, cada test que usa Redis se ejecuta dos veces: simulado y real.
+REAL_REDIS = os.environ.get("TEST_REDIS_URL", "")
+
+
+@pytest.fixture(scope="session")
+def real_redis():
+    """El Redis de `TEST_REDIS_URL`. Los tests lo vacían, así que no puede ser la base 0,
+    que es la que usa la aplicación."""
+    client = Redis.from_url(REAL_REDIS, decode_responses=True, socket_timeout=2)
+    if not client.connection_pool.connection_kwargs.get("db"):
+        pytest.exit("TEST_REDIS_URL must name a database other than 0, such as /15", 2)
+    client.ping()
+    yield client
+    client.close()
+
+
+@pytest.fixture(params=["fake", "real"] if REAL_REDIS else ["fake"])
+def redis(request, monkeypatch):
+    """Un Redis vacío para el test, en lugar del que abriría REDIS_URL."""
+    if real := request.param == "real":
+        client = request.getfixturevalue("real_redis")
+        client.flushdb()
+    else:
+        client = fakeredis.FakeRedis(decode_responses=True)
+    for module in (cache, budget, semantic_cache):
+        monkeypatch.setattr(module, "get_redis", lambda: client)
+    yield client
+    if real:
+        client.flushdb()
 
 
 @pytest.fixture(autouse=True)
@@ -206,6 +228,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
         and not config.option.keyword
         and not config.option.markexpr
         and not config.option.ignore
+        and not REAL_REDIS
     )
     if exitstatus != 0 or not whole_suite or RUN_LLM_EVAL:
         return

@@ -46,7 +46,7 @@ El enunciado los reservaba para el directo. Hechos el 2026-12-17, a la vista de 
 |---|---|---|---|
 | V1 | Salida estructurada: forzar JSON en la respuesta del modelo, validarlo y volver a preguntar si no cumple | ✅ | `app/schemas/result.py`, `app/render.py`, `_ask` en `app/services/llm_service.py`; `tests/test_result.py`, `tests/test_render.py`, `tests/test_structured_output.py`. Comprobado contra OpenAI |
 | V2 | Validación con guardrails, de entrada (inyección, datos personales, moderación) y de salida | ✅ | `app/guardrails/`; `tests/guardrails/`. Comprobado contra OpenAI, moderación incluida |
-| V3 | Cache semántica de respuestas, sin romper la de coincidencia exacta | ✅ | `app/services/semantic_cache.py`; `tests/test_semantic_cache.py`, `tests/test_cache.py`. Comprobado con embeddings y modelo reales y `fakeredis`; falta un Redis real |
+| V3 | Cache semántica de respuestas, sin romper la de coincidencia exacta | ✅ | `app/services/semantic_cache.py`; `tests/test_semantic_cache.py`, `tests/test_cache.py`. Comprobado con embeddings, modelo y Redis reales |
 
 ## Diferencias conscientes con la referencia
 
