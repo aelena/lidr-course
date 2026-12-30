@@ -38,6 +38,7 @@ from app.services.llm_service import EstimationStream, Pipeline, answer_messages
 from app.services.llm_wrapper import Message
 from app.services.summary import condense
 from app.sessions import Document, ProjectMetadata, ProjectUpdate, Session, sessions
+from app.tiers import resolve
 
 log = structlog.get_logger()
 
@@ -60,6 +61,7 @@ def state_of(session: Session) -> SessionState:
         turns_in_history=len(session.history),
         max_turns=session.history.max_turns,
         project_metadata=session.metadata,
+        audience=session.audience._asdict(),
         documents=[
             AttachmentInfo(
                 name=document.name,
@@ -138,12 +140,12 @@ def advance(
 ) -> Session:
     """La conversación después de un turno que ha terminado bien.
 
-    Es la transición de estado completa: el turno entra en el historial, los
-    documentos se quedan y la memoria pasa a ser la aprendida o, si no se pudo
+    Parte de la conversación con la que se preguntó, que ya tiene los documentos y la
+    audiencia de este turno. El turno entra en el historial y la memoria pasa a ser la aprendida o, si no se pudo
     aprender (`None`), sigue siendo la de antes.
     """
     return replace(
-        session.with_documents(attached),
+        session,
         history=session.history.appended(remembered(message, attached), estimation.as_written()),
         metadata=learnt or session.metadata,
     )
@@ -210,7 +212,8 @@ def _turn(
     with sessions.turn(session_id) as session:
         request, in_message = screen(request)
         attached, in_files = _read_all(uploads, limit)
-        ahead = attach(session, attached, limit)
+        audience = resolve(request.description, session.metadata, session.audience, request.tier)
+        ahead = replace(attach(session, attached, limit), audience=audience)
         system, user = render_estimation_prompt(request, version, ahead)
         # El system prompt viaja aparte: el wrapper lo pone el primero para cualquier proveedor.
         _, *history = session.history.to_messages_list(system)
@@ -221,6 +224,8 @@ def _turn(
             history_turns=len(session.history),
             documents=len(ahead.documents),
             prompt_version=version,
+            tier=audience.tier,
+            tier_rule=audience.rule,
         )
         result = yield from answer_messages(
             request,
@@ -232,7 +237,7 @@ def _turn(
         )
         estimation = result["estimation"]
         learnt, cost = learn(session.metadata, request.description, attached, estimation)
-        after = advance(session, request.description, attached, estimation, learnt)
+        after = advance(ahead, request.description, attached, estimation, learnt)
         history, summary_cost = condense(after.history)
         after = sessions.save(replace(after, history=history))
         return result | {

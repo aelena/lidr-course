@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field, StringConstraints
 
 from app.schemas.result import Estimation
 from app.sessions import ProjectMetadata
+from app.tiers import Tier
 
 
 class ProjectType(StrEnum):
@@ -75,6 +76,10 @@ class TurnRequest(EstimationRequest):
 
     description: Transcript = Field(
         description="What the client says now: the project, or what changes in it."
+    )
+    tier: Tier | None = Field(
+        default=None,
+        description="Who will read the estimation. Null: it is worked out from the conversation.",
     )
 
 
@@ -158,6 +163,18 @@ class SessionCreated(BaseModel):
     session_id: str = Field(description="Identifies the conversation in every later request.")
 
 
+class AudienceInfo(BaseModel):
+    """Para quién se escribió la última estimación y por qué."""
+
+    tier: Tier
+    rule: str = Field(
+        description=(
+            "What decided it: `explicit` (the request asked for it), the name of a rule, "
+            "`inherited` (the previous turn) or `default`."
+        )
+    )
+
+
 class SessionState(SessionCreated):
     """Una conversación tal como la recuerda el servicio."""
 
@@ -167,6 +184,7 @@ class SessionState(SessionCreated):
     project_metadata: ProjectMetadata = Field(
         description="The facts of the project, which outlive the turns they came from."
     )
+    audience: AudienceInfo
     documents: list[AttachmentInfo] = Field(description="The attachments, sent with every turn.")
     agreements: list[str] = Field(
         description=(

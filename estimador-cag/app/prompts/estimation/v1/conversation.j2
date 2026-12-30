@@ -13,6 +13,19 @@ This is a conversation about one project. Each message of the client adds to it,
 - <earlier_summary> tells what those messages said. It is the weakest source: anything else you can read wins over it.
 {% endif %}
 </conversation>
+{% if tier != "default" %}
+
+<audience>
+{% if tier == "executive" %}
+The estimation will be read by the management of the client, who decide whether to go ahead. In "name" and "covers", say what each phase gives the business, in words anyone understands: no jargon, and no names of technologies, languages or infrastructure, even those the client mentioned ("a queue that never loses a booking", not "Kafka"). In "caveat", name the risk that would most change the cost or the date.
+{% elif tier == "pm" %}
+The estimation will be read by whoever manages the project. In "covers", say what is delivered at the end of each phase and what it depends on. In "caveat", name the decision or the delivery from the client that would hold up the plan.
+{% elif tier == "developer" %}
+The estimation will be read by the developers who will build it. In "covers", name the components, interfaces and technologies of each phase, using those the client gave. In "caveat", name the technical unknown that would most change the hours.
+{% endif %}
+The reader changes the wording only: the phases, their hours and the detail level are the same for everyone.
+</audience>
+{% endif %}
 
 <project_metadata>
 {% if metadata.project_name %}

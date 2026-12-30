@@ -87,6 +87,20 @@ def test_what_left_the_window_survives_in_the_anchors_and_the_summary(
     assert "guantes" in session["summary"].casefold() and "panel" in session["summary"].casefold()
 
 
+def test_the_reader_changes_the_words_and_not_the_hours(client):
+    """Las mismas fases contadas a dos lectores: ni se parecen mucho ni cuestan distinto."""
+    asked = f"{PADEL} El backend va en Docker, con una cola de Kafka."
+    bodies = {}
+    for tier in ("executive", "developer"):
+        session_id = client.post(URL).json()["session_id"]
+        form = {"transcript": asked, "project_type": "mobile_app", "tier": tier}
+        bodies[tier] = client.post(f"{URL}/{session_id}/estimate", data=form).json()
+
+    hours = [body["estimation"]["total_hours"] for body in bodies.values()]
+    assert "kafka" in words_of(bodies["developer"]) and "kafka" not in words_of(bodies["executive"])
+    assert max(hours) < 1.4 * min(hours)
+
+
 def test_a_table_of_a_word_document_counts(say):
     table = [["Módulo", "Tecnología"], ["Acceso", "Keycloak"], ["Contabilidad", "SAP Business One"]]
 

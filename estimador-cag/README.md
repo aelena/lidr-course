@@ -14,6 +14,7 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 
 - Página en Streamlit, cliente HTTP de la API: mensaje, documentos, tipo de proyecto, nivel de detalle y formato de salida, con la memoria del proyecto siempre a la vista. Mientras el modelo escribe se ve por qué fase va; la estimación aparece cuando está validada.
 - Conversaciones: cada mensaje añade, cambia o corrige el proyecto y se estima como queda. El historial es una ventana de los últimos turnos; los hechos del proyecto (nombre, equipo, tecnologías, alcance) se guardan aparte y no se olvidan. De los turnos que salen de la ventana quedan sus compromisos, literales, y un resumen.
+- Estimación escrita para quien la va a leer (dirección, gestión del proyecto o equipo técnico), que se deduce de la conversación y se explica en la página.
 - Adjuntos en PDF y Word, leídos en el servicio o enviados a la Files API del proveedor, según la configuración.
 - Contrato tipado con Pydantic: la petición es una descripción acotada y tres enums; cualquier otra cosa se rechaza con un `422` antes de llegar al modelo.
 - Salida estructurada: el modelo rellena un JSON con horas y perfiles, y el servicio calcula costes y totales y escribe el texto. El modelo no suma, así que no puede sumar mal. Una respuesta que no cumple el contrato se le devuelve con la lista de lo que falla.
@@ -420,6 +421,7 @@ El cuerpo es `multipart/form-data`, porque lleva archivos:
 | `transcript` | Obligatorio. Lo que dice el cliente: el proyecto, o lo que cambia. Entre 3 y 20.000 caracteres: caben las notas de una reunión y también un "sin pagos" |
 | `attachments` | Opcional y repetible. PDF (`.pdf`) o Word (`.docx`). Ver [Adjuntos](#adjuntos) |
 | `project_type`, `detail_level`, `output_format` | Los mismos que en `/estimate`. Aquí tienen valor por defecto: `web_saas`, `medium`, `phases_table` |
+| `tier` | Opcional: `executive`, `pm`, `developer` o `default`. Si falta, se deduce. Ver [Para quién se escribe](#para-quién-se-escribe) |
 
 La respuesta es la de `/estimate` más el estado de la conversación:
 
@@ -516,6 +518,22 @@ Las decisiones (`attach`, `grounded`, `advance`) son funciones de sus argumentos
 **Un turno que falla no cambia nada**, porque guardar la conversación es lo último que hace. Si el proveedor cae o un adjunto no se puede leer, la conversación queda como estaba y se puede repetir el mensaje. Dos mensajes a la vez en la misma conversación tampoco se mezclan: el segundo recibe un `409`.
 
 **Las caches siguen funcionando.** La exacta, en cualquier turno, porque su clave incluye la conversación entera. La [semántica](#cache-semántica), solo en el primero y sin adjuntos: compara descripciones, y "sin pagos" no significa lo mismo tras otra conversación.
+
+#### Para quién se escribe
+
+El mismo trabajo se cuenta de otra forma a un comité de dirección, a quien lleva el proyecto y a quien lo va a programar. El tier (`app/tiers.py`) cambia el vocabulario y en qué se insiste, nunca las horas ni el nivel de detalle. Se deduce en cada turno, por orden:
+
+| Orden | Regla | Tier |
+|---|---|---|
+| 1 | La petición lo pide con el campo `tier` (`explicit`) | El que pida, solo en ese turno |
+| 2 | El cliente dice quién lee: "para el comité", "lo revisa el CTO", "para la jefa de proyecto" | `executive`, `developer`, `pm` |
+| 3 | Hay un acuerdo de confidencialidad o una normativa, en el mensaje o en la memoria | `executive` |
+| 4 | El mensaje usa dos términos técnicos distintos (Docker, Kafka…) | `developer` |
+| 5 | El equipo de la memoria es de una o dos personas | `pm` |
+| 6 | Nada de lo anterior: el del turno anterior (`inherited`) | El que hubiera |
+| 7 | Nada de nada | `default`: el prompt no dice nada del lector |
+
+Son reglas y no un modelo porque el resultado se tiene que poder explicar: `session.audience` dice el tier y la regla que lo decidió, y la página lo muestra. La regla 6 evita que un "sin pagos" devuelva el tono neutro a una conversación con un comité.
 
 #### Cómo se extraen los hechos
 
@@ -989,6 +1007,7 @@ estimador-cag/
 │   ├── guardrails/          # Qué entra al modelo (input.py) y qué sale de él (output.py)
 │   ├── sessions.py          # Lo que se recuerda de una conversación: historial, memoria y documentos
 │   ├── anchors.py           # Qué frases del cliente se conservan literales (puro)
+│   ├── tiers.py             # Para quién se escribe la estimación, por reglas (puro)
 │   ├── attachments.py       # De un PDF o un Word a lo que lee el modelo, por los dos caminos
 │   ├── problems.py          # Respuestas de error en formato Problem Details
 │   ├── routers/
@@ -1057,6 +1076,7 @@ Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un 
 | `test_costs.py`, `test_budget.py`, `test_budget_api.py` | Coste por llamada, gasto del día y presupuesto |
 | `test_sessions.py`, `test_conversation.py` | La ventana, la memoria y la caducidad; y conversaciones completas por la API con `httpx.AsyncClient`: qué viaja en cada turno, qué se recuerda y qué pasa cuando algo falla |
 | `test_anchors.py` | Qué frases se conservan literales y cuáles no comprometen a nadie |
+| `test_tiers.py` | Qué señales deciden para quién se escribe, cuáles no y en qué orden |
 | `test_attachments.py` | Los dos caminos de los adjuntos y todas las formas en que un archivo puede estar mal. Los PDF y los Word se generan en el momento (`tests/files.py`) |
 | `test_problems.py`, `test_health.py` | Formato de los errores y estado del servicio |
 | `test_streamlit_app.py` | El formulario, con `AppTest` de Streamlit y sin abrir un navegador (para eso están los [tests en el navegador](#tests-en-el-navegador)): habla por HTTP con la aplicación FastAPI en el mismo proceso, así que recorre formulario, cliente, endpoint, servicio y plantillas |

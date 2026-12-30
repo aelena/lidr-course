@@ -36,7 +36,7 @@ Construidas el 2026-12-30, comparadas con la rama `session_05_live` de la refere
 | ID | Criterio | Estado | Evidencia |
 |---|---|---|---|
 | V1 | Compresión de la memoria con anclas | ✅ | `app/anchors.py`, `app/services/summary.py`; `tests/test_anchors.py`, `test_a_turn_that_leaves_is_summarised_and_its_commitments_stay_word_for_word`; con el modelo real, `test_what_left_the_window_survives_in_the_anchors_and_the_summary` |
-| V2 | Tier dinámico derivado del contexto | ⏳ | |
+| V2 | Tier dinámico derivado del contexto | ✅ | `app/tiers.py`; `tests/test_tiers.py`, `test_the_audience_is_worked_out_and_explained`; con el modelo real, `test_the_reader_changes_the_words_and_not_the_hours` |
 | V3 | Patrón Actor-Critic-Boss | ⏳ | |
 
 ## Diferencias conscientes con la referencia
@@ -45,6 +45,7 @@ Construidas el 2026-12-30, comparadas con la rama `session_05_live` de la refere
 - **Se ancla la frase, no el turno.** La referencia conserva el turno entero, con la respuesta del modelo y sin límite de cantidad. Aquí, solo la frase que compromete: literal, con un tope de 20, en español además de en inglés y sin caer en las negaciones.
 - **Un resumen que falla no pierde nada.** En la referencia, los turnos expulsados se pierden si el resumen falla. Aquí se quedan pendientes y se reintentan.
 - **El resumen y las anclas van en el system prompt**, detrás de la memoria, y no como un falso mensaje del usuario: el historial solo contiene lo que se dijo.
+- **El tier se hereda y se dice quién lee.** El de la referencia se recalcula con cada mensaje, así que el tono vuelve al neutro en cuanto uno no trae señales. Aquí se conserva, y además reconoce lo que dice el cliente ("para el comité").
 - **El extractor escribe cambios.** El de la referencia devuelve la memoria y las tecnologías solo se acumulan, así que una descartada no se va nunca. Aquí puede quitarlas.
 - **El nombre del proyecto se comprueba.** Solo vale si alguien lo escribió y es corto; la referencia acepta lo que diga el modelo.
 - **Las caches siguen activas.** La referencia las apaga en las conversaciones. La exacta es segura, porque su clave cubre la conversación entera.

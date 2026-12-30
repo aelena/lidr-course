@@ -76,6 +76,7 @@ async def test_a_conversation_starts_empty(api):
             "agreed_scope": None,
         },
         "documents": [],
+        "audience": {"tier": "default", "rule": "default"},
         "agreements": [],
         "summary": None,
     }
@@ -355,6 +356,52 @@ async def test_the_cost_of_a_turn_includes_the_summary(one_turn, say, model):
     model.tokens = (1_000_000, 0)  # 0,15 USD cada llamada: estimar, apuntar y resumir
 
     assert (await say("Sin pagos.")).json()["cost_usd"] == pytest.approx(0.45)
+
+
+# --- para quién se escribe ----------------------------------------------------------------------
+
+
+async def test_the_audience_is_worked_out_and_explained(say, model):
+    body = (await say(f"{PADEL} Es para presentarlo al comité.")).json()
+
+    assert body["session"]["audience"] == {"tier": "executive", "rule": "executive_reader"}
+    assert "management of the client" in model.calls[0]["system"]
+
+
+async def test_without_signs_of_a_reader_the_prompt_says_nothing_of_it(say, model):
+    assert (await say()).json()["session"]["audience"]["tier"] == "default"
+    assert "<audience>" not in model.calls[0]["system"]
+
+
+async def test_a_later_message_keeps_the_audience_of_the_conversation(say, model):
+    await say(f"{PADEL} Es para presentarlo al comité.")
+
+    assert (await say("Sin torneos.")).json()["session"]["audience"] == {
+        "tier": "executive",
+        "rule": "inherited",
+    }
+
+
+async def test_the_audience_the_request_asks_for_wins_only_in_its_turn(say, model):
+    first = (await say(f"{PADEL} Es para el comité.", tier="developer")).json()["session"]["audience"]
+    second = (await say("Sin torneos.")).json()["session"]["audience"]
+
+    assert (first["tier"], first["rule"]) == ("developer", "explicit")
+    assert "developers who will build it" in model.calls[0]["system"]
+    assert second == {"tier": "default", "rule": "default"}
+
+
+async def test_the_memory_decides_too(say, model):
+    """El equipo lo apunta el extractor tras el primer turno, así que decide desde el segundo."""
+    model.facts = [facts(assumed_team_size=2)]
+
+    first, second = [(await say(text)).json()["session"]["audience"] for text in (PADEL, "Sin torneos.")]
+
+    assert (first["rule"], second["tier"], second["rule"]) == ("default", "pm", "small_team")
+
+
+async def test_an_audience_that_does_not_exist_is_rejected(say, model):
+    assert (await say(tier="ceo")).status_code == 422 and model.calls == []
 
 
 # --- los documentos ------------------------------------------------------------------------------

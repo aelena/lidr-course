@@ -26,6 +26,7 @@ from pydantic import BaseModel, TypeAdapter
 from app.render import thousands
 from app.schemas.result import LIMITS, PROFILES, RATES, Example
 from app.sessions import Session
+from app.tiers import Tier
 
 log = structlog.get_logger()
 
@@ -119,7 +120,9 @@ def render_estimation_prompt(
 
     En una conversación termina con los hechos del proyecto y con lo que queda de los
     turnos que ya no viajan (compromisos y resumen), y los documentos van con el mensaje
-    de usuario. Van al final para que todo lo que se repite siga siendo un
+    de usuario. La audiencia es la que lleva la sesión: quien llama la ha decidido antes.
+
+    Lo que cambia de un turno a otro va al final para que todo lo que se repite siga siendo un
     prefijo, que es lo que los proveedores pueden cachear.
     """
     conversation = {
@@ -128,5 +131,6 @@ def render_estimation_prompt(
         "follow_up": bool(session and session.history.total),
         "agreements": [anchor.text for anchor in session.history.anchors] if session else [],
         "summary": session.history.summary if session else "",
+        "tier": session.audience.tier if session else Tier.DEFAULT,
     }
     return render_prompt(ESTIMATION, version, request.model_dump(mode="json") | conversation)

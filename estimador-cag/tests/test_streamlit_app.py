@@ -20,6 +20,7 @@ from app.schemas.estimation import DetailLevel, OutputFormat, ProjectType, TurnR
 from app.services import budget, semantic_cache
 from app.services.llm_service import LLMServiceError
 from app.sessions import ConversationHistory, Session, sessions
+from app.tiers import EXPLICIT, INHERITED, RULES, Tier
 from tests.conftest import ANSWER, BODY, DRAFT_JSON, ESTIMATION, FACTS
 from tests.files import docx, pdf
 from ui import api_client
@@ -106,6 +107,31 @@ def test_the_form_offers_exactly_the_choices_of_the_contract(app):
     assert list(api_client.OUTPUT_FORMATS) == list(OutputFormat) and len(output_format.options) == 3
 
 
+def test_the_readers_are_those_of_the_contract_and_letting_the_api_decide(app):
+    assert [*api_client.TIERS] == ["", *(tier for tier in Tier)]
+    assert app.selectbox[2].label == "Para quién se escribe" and app.selectbox[2].value == ""
+
+
+def test_the_reader_chosen_in_the_form_reaches_the_prompt_and_the_sidebar(app, model):
+    app.selectbox[2].set_value("developer")
+    _submit(app)
+
+    assert "developers who will build it" in model.calls[0]["system"]
+    assert "**Se escribe para:** Equipo técnico (elegido en el formulario)" in _sidebar_text(app)
+
+
+def test_the_page_explains_the_reader_the_api_worked_out(app, model):
+    _submit(app, description="Una app para reservar pista. La presentamos al comité el lunes.")
+
+    assert "**Se escribe para:** Dirección (el cliente dice quién lo va a leer)" in _sidebar_text(app)
+
+
+def test_every_rule_has_an_explanation_on_the_page():
+    page = APP.read_text(encoding="utf-8")
+
+    assert all(f'"{rule}":' in page for rule in (*(r.name for r in RULES), EXPLICIT, INHERITED))
+
+
 def test_the_limits_of_the_transcript_are_those_of_the_api():
     transcript = TurnRequest.model_json_schema()["properties"]["description"]
 
@@ -135,7 +161,7 @@ def test_the_user_writes_the_message_and_the_service_writes_the_prompt(app, mode
 
 
 def test_the_form_can_ask_for_another_version_of_the_prompt(app, model):
-    project_type, prompt_version = app.selectbox
+    project_type, prompt_version, _ = app.selectbox
 
     assert (prompt_version.options, prompt_version.value) == (["v1", "v2"], "v1")
     prompt_version.set_value("v2")

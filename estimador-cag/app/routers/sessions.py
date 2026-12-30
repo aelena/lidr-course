@@ -23,6 +23,7 @@ from app.schemas.estimation import (
 )
 from app.services.conversation import estimate_turn, state_of, stream_turn
 from app.sessions import sessions
+from app.tiers import Tier
 
 router = APIRouter(
     prefix="/api/v1/sessions", tags=["sessions"], responses=PROBLEM_RESPONSES | CONVERSATION_RESPONSES
@@ -36,6 +37,10 @@ def turn_form(
     project_type: Annotated[ProjectType, Form()] = ProjectType.WEB_SAAS,
     detail_level: Annotated[DetailLevel, Form()] = DetailLevel.MEDIUM,
     output_format: Annotated[OutputFormat, Form()] = OutputFormat.PHASES_TABLE,
+    tier: Annotated[
+        Tier | None,
+        Form(description="Who will read it. Left out, it is worked out from the conversation."),
+    ] = None,
 ) -> TurnRequest:
     """Los campos tipados del formulario. Las opciones tienen valor por defecto, así que
     basta con una transcripción."""
@@ -44,6 +49,7 @@ def turn_form(
         project_type=project_type,
         detail_level=detail_level,
         output_format=output_format,
+        tier=tier,
     )
 
 

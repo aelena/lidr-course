@@ -33,6 +33,14 @@ OUTPUT_FORMATS = {
     "line_items": "Lista de partidas",
     "narrative": "Texto narrativo",
 }
+# La primera opción es no pedir ninguna: la API la deduce de la conversación.
+TIERS = {
+    "": "Automática",
+    "executive": "Dirección",
+    "pm": "Gestión del proyecto",
+    "developer": "Equipo técnico",
+    "default": "General",
+}
 TRANSCRIPT_LENGTH = (3, 20_000)
 ATTACHMENT_TYPES = ["pdf", "docx"]
 ATTACHMENT_MB = 10  # el valor por defecto de MAX_ATTACHMENT_MB; la última palabra es de la API
@@ -151,7 +159,8 @@ class EstimationStream:
     ) -> None:
         self._client, self._on_progress = client, on_progress
         self._path = f"{SESSIONS_PATH}/{session_id}/estimate/stream"
-        self._data = {"transcript": transcript, **choices}
+        # Una opción vacía no viaja: es dejar que decida la API.
+        self._data = {"transcript": transcript, **{k: v for k, v in choices.items() if v}}
         self._files = [("attachments", file) for file in files]
         # None deja la elección a la API: su versión por defecto.
         self._params = {"prompt_version": prompt_version} if prompt_version else {}

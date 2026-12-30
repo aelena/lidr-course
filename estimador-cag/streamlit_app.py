@@ -73,6 +73,20 @@ def progress_note(progress: dict[str, int]) -> str:
     return f"{correcting if progress['attempt'] > 1 else 'Escribiendo la estimación'}: {written}…"
 
 
+# Por qué se escribe para ese lector, con el nombre que da la API a la regla que decidió.
+WHY = {
+    "explicit": "elegido en el formulario",
+    "inherited": "como en el mensaje anterior",
+    "executive_reader": "el cliente dice quién lo va a leer",
+    "developer_reader": "el cliente dice quién lo va a leer",
+    "pm_reader": "el cliente dice quién lo va a leer",
+    "nda_detected": "hay un acuerdo de confidencialidad",
+    "regulatory_context": "hay normativa que cumplir",
+    "technical_audience": "el mensaje usa términos técnicos",
+    "small_team": "el equipo es de una o dos personas",
+}
+
+
 def show_project(session: dict[str, Any]) -> None:
     """Lo que recuerda el servicio: los hechos del proyecto, sus documentos y la ventana."""
     facts, unknown = session["project_metadata"], "—"
@@ -83,6 +97,9 @@ def show_project(session: dict[str, Any]) -> None:
     technologies = " ".join(f"`{name}`" for name in facts["mentioned_technologies"])
     st.markdown(f"**Tecnologías:** {technologies or unknown}")
     st.markdown(f"**Alcance:** {facts['agreed_scope'] or unknown}")
+    audience = session["audience"]
+    why = f" ({WHY.get(audience['rule'], audience['rule'])})" if audience["rule"] != "default" else ""
+    st.markdown(f"**Se escribe para:** {api_client.TIERS[audience['tier']]}{why}")
     for document in session["documents"]:
         how = (
             "lo lee el modelo"
@@ -299,6 +316,12 @@ with st.form("estimation_form"):
         format_func=api_client.OUTPUT_FORMATS.get,
         horizontal=True,
     )
+    tier = right.selectbox(
+        "Para quién se escribe",
+        api_client.TIERS,
+        format_func=api_client.TIERS.get,
+        help="Cambia el vocabulario, no las horas. En automático se deduce de la conversación.",
+    )
     submitted = st.form_submit_button("Generar estimación", type="primary")
 
 if submitted:
@@ -315,6 +338,7 @@ if submitted:
         transcript.strip(),
         [(file.name, file.getvalue()) for file in files],
         lambda progress: status.caption(progress_note(progress)),
+        tier=tier,
         **choices,
     )
     state.error = None

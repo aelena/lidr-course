@@ -41,6 +41,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.anchors import Anchor, anchored
 from app.config import get_settings
 from app.services.llm_wrapper import Message
+from app.tiers import Audience
 
 log = structlog.get_logger()
 
@@ -231,6 +232,7 @@ class Session:
     metadata: ProjectMetadata = field(default_factory=ProjectMetadata)
     documents: Mapping[str, Document] = field(default_factory=dict)  # por nombre
     session_id: str = field(default_factory=lambda: str(uuid4()))
+    audience: Audience = Audience()  # para quién se escribió la última estimación
 
     @property
     def is_blank(self) -> bool:
