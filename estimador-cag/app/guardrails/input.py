@@ -33,6 +33,7 @@ log = structlog.get_logger()
 # convertiría el resto de la descripción en instrucciones.
 PROMPT_TAG = re.compile(
     r"</?\s*(system|assistant|instructions?|prompt|project_description|reference_projects|project_metadata|conversation"
+    r"|earlier_agreements|earlier_summary|earlier_messages|conversation_summary|client_message|audience|notes"
     r"|examples?|rates|rules|output_format|detail_level|project_type)\b[^>]*>",
     re.IGNORECASE,
 )

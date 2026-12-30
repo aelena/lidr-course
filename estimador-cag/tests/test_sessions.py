@@ -60,6 +60,32 @@ def test_the_system_prompt_is_the_one_of_each_call():
     assert first[1:] == second[1:]
 
 
+def test_a_turn_that_leaves_the_window_leaves_its_commitments_and_waits_to_be_summarised():
+    history = ConversationHistory(1).appended("Hay NDA. Queremos una app.", "a0")
+    assert (history.anchors, history.pending) == ((), ())  # sigue en la ventana, entero
+
+    after = history.appended("q1", "a1")
+
+    assert [anchor.text for anchor in after.anchors] == ["Hay NDA."]
+    assert [turn.user for turn in after.pending] == ["Hay NDA. Queremos una app."]
+
+
+def test_a_summary_replaces_the_one_before_and_empties_what_was_pending():
+    history = ConversationHistory(1).appended("q0", "a0").appended("q1", "a1").summarised("Uno.")
+
+    after = history.appended("q2", "a2").summarised("Uno y dos.")
+
+    assert (after.summary, after.pending, len(after)) == ("Uno y dos.", (), 1)
+
+
+def test_turns_that_cannot_be_summarised_do_not_pile_up():
+    history = ConversationHistory(2)
+    for n in range(9):
+        history = history.appended(f"q{n}", f"a{n}")
+
+    assert [turn.user for turn in history.pending] == [f"q{n}" for n in range(1, 7)]
+
+
 # --- la memoria --------------------------------------------------------------------
 
 

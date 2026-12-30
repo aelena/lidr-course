@@ -13,7 +13,7 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 ## Características
 
 - Página en Streamlit, cliente HTTP de la API: mensaje, documentos, tipo de proyecto, nivel de detalle y formato de salida, con la memoria del proyecto siempre a la vista. Mientras el modelo escribe se ve por qué fase va; la estimación aparece cuando está validada.
-- Conversaciones: cada mensaje añade, cambia o corrige el proyecto y se estima como queda. El historial es una ventana de los últimos turnos; los hechos del proyecto (nombre, equipo, tecnologías, alcance) se guardan aparte y no se olvidan.
+- Conversaciones: cada mensaje añade, cambia o corrige el proyecto y se estima como queda. El historial es una ventana de los últimos turnos; los hechos del proyecto (nombre, equipo, tecnologías, alcance) se guardan aparte y no se olvidan. De los turnos que salen de la ventana quedan sus compromisos, literales, y un resumen.
 - Adjuntos en PDF y Word, leídos en el servicio o enviados a la Files API del proveedor, según la configuración.
 - Contrato tipado con Pydantic: la petición es una descripción acotada y tres enums; cualquier otra cosa se rechaza con un `422` antes de llegar al modelo.
 - Salida estructurada: el modelo rellena un JSON con horas y perfiles, y el servicio calcula costes y totales y escribe el texto. El modelo no suma, así que no puede sumar mal. Una respuesta que no cumple el contrato se le devuelve con la lista de lo que falla.
@@ -219,7 +219,7 @@ cp .env.example .env
 | `EMBEDDING_MODEL` | Modelo que calcula los vectores. Usa la clave de su proveedor; sin ella no hay cache semántica | `text-embedding-3-small` |
 | `MAX_TURNS` | Turnos de una conversación (mensaje y respuesta) que viajan en cada llamada. Ver [Conversaciones](#conversaciones) | `6` |
 | `SESSION_TTL_SECONDS` | Segundos que se guarda una conversación que nadie usa | `7200` (dos horas) |
-| `MEMORY_MODEL` | Modelo que extrae los hechos del proyecto después de cada turno | Sin valor: `LLM_MODEL` |
+| `MEMORY_MODEL` | Modelo que extrae los hechos del proyecto después de cada turno y resume los que salen de la ventana | Sin valor: `LLM_MODEL` |
 | `ATTACHMENT_MODE` | `extract` (lee aquí el PDF o el Word y envía su texto) o `upload` (sube el PDF a la Files API del proveedor). Ver [Adjuntos](#adjuntos) | `extract` |
 | `MAX_ATTACHMENTS` | Documentos que admite una conversación | `5` |
 | `MAX_ATTACHMENT_MB` | Tamaño máximo de cada archivo, en MB | `10` |
@@ -455,7 +455,7 @@ Una conversación guarda tres cosas, separadas porque envejecen de forma distint
 flowchart LR
     subgraph S["Session · en la memoria del proceso"]
         direction TB
-        H["<b>Historial</b><br/>los últimos MAX_TURNS turnos,<br/>palabra por palabra<br/><i>se olvida lo más antiguo</i>"]
+        H["<b>Historial</b><br/>los últimos MAX_TURNS turnos,<br/>palabra por palabra<br/><i>de los que salen quedan<br/>sus anclas y un resumen</i>"]
         P["<b>Memoria</b> · project_metadata<br/>nombre, equipo, tecnologías, alcance<br/><i>se reescribe en cada turno<br/>y no se olvida</i>"]
         D["<b>Documentos</b><br/>el texto de los adjuntos<br/><i>uno por nombre:<br/>la última versión gana</i>"]
     end
@@ -471,12 +471,31 @@ flowchart LR
     E -- "se añade el turno" --> H
 ```
 
-- **El historial es lo que viaja en `messages`.** Crece con cada turno y se paga en cada llamada, así que tiene un límite: `MAX_TURNS` turnos (6), siendo un turno el mensaje y su respuesta. Al pasarse, se olvida el más antiguo, siempre entero. Es la estrategia por defecto razonable porque el coste queda acotado, no hace falta otro modelo y lo reciente suele ser lo que importa.
+- **El historial es lo que viaja en `messages`.** Crece con cada turno y se paga en cada llamada, así que tiene un límite: `MAX_TURNS` turnos (6), siendo un turno el mensaje y su respuesta. Al pasarse, sale el más antiguo, siempre entero. Es la estrategia por defecto razonable porque el coste queda acotado, no hace falta otro modelo y lo reciente suele ser lo que importa.
 - **La memoria es lo que se sabe del proyecto.** Es lo que la ventana sola perdería: el nombre que se dijo hace diez mensajes. Ocupa unas líneas, sobrevive a los turnos de los que salió y va al final del mensaje de sistema, para que todo lo anterior siga siendo un prefijo que el proveedor puede cachear.
 - **Los documentos van una vez por llamada.** Dentro del historial, un PDF viajaría repetido en cada turno y se olvidaría al salir de la ventana. En el historial solo queda su nombre.
 - **El mensaje de sistema no está en la ventana**, así que no se puede descartar: se vuelve a escribir en cada llamada con los hechos de ese momento.
 
-Lo que la ventana no resuelve: un detalle que no sea ni un hecho de la memoria ni un documento se pierde de golpe al séptimo turno, y seis turnos largos siguen siendo caros. Es lo que motiva resumir el historial, que queda para la clase.
+#### Lo que sale de la ventana
+
+La ventana sola olvida de golpe: un detalle que no sea ni un hecho de la memoria ni un documento se perdería al séptimo turno. Por eso un turno que sale deja dos cosas:
+
+```mermaid
+flowchart LR
+    T["Turno que sale<br/>de la ventana"] --> A{"¿Alguna frase<br/>compromete?<br/><i>puro: patrones</i>"}
+    A -- "sí: contrato firmado,<br/>presupuesto cerrado, RGPD…" --> K["<b>Anclas</b><br/>la frase, literal"]
+    T --> P["pendiente"]
+    P --> R["<b>Resumen acumulado</b><br/><i>impuro: lo escribe un modelo<br/>con el resumen anterior</i>"]
+    R -. "si falla, espera<br/>al próximo turno" .-> P
+    K -- "&lt;earlier_agreements&gt;" --> SY["system"]
+    R -- "&lt;earlier_summary&gt;" --> SY
+```
+
+- **Las anclas** (`app/anchors.py`) son las frases que no se pueden ni olvidar ni parafrasear: contratos firmados, alcance o presupuesto cerrados, fechas límite, normativa, confidencialidad. Se detectan con patrones, en español y en inglés, y no con un modelo: son la garantía de que algo no se pierde, así que no pueden depender de una llamada que quizá falle. Una negación las anula ("el alcance todavía no está cerrado"). Se ancla la frase y no el turno, porque viaja en todas las llamadas siguientes y un turno puede ser un acta de veinte mil caracteres.
+- **El resumen** (`app/services/summary.py`) recoge lo demás. Cada vez que sale un turno se funde con el resumen anterior en uno nuevo, de unas 180 palabras, así que hay un solo texto y no crece. Cuesta una llamada más por turno, con `MEMORY_MODEL`, a partir del séptimo; va incluida en `cost_usd` y ocurre después de enviar el texto. Si falla, vale el anterior y el turno se reintenta con el siguiente.
+- **Cuando dos fuentes se contradicen**, gana el último mensaje; después, la memoria, las anclas y, en último lugar, el resumen, que es el único texto que ha pasado por un modelo sin que nada lo compruebe palabra por palabra.
+
+Los dos aparecen en `session` como `agreements` y `summary`, y en la barra lateral de la página.
 
 **Todo vive en la memoria del proceso**, en un diccionario. Reiniciar la API olvida las conversaciones, y hay que ejecutarla con un solo *worker*. En esta fase una conversación es una sesión de trabajo y perderla cuesta unos mensajes. Una conversación sin usar caduca a los `SESSION_TTL_SECONDS` (dos horas) para que el diccionario no crezca sin fin. `SessionStore` es el único sitio que habría que cambiar para guardarlas en Redis.
 
@@ -969,6 +988,7 @@ estimador-cag/
 │   ├── render.py            # Escribe una estimación en Markdown, en el formato pedido
 │   ├── guardrails/          # Qué entra al modelo (input.py) y qué sale de él (output.py)
 │   ├── sessions.py          # Lo que se recuerda de una conversación: historial, memoria y documentos
+│   ├── anchors.py           # Qué frases del cliente se conservan literales (puro)
 │   ├── attachments.py       # De un PDF o un Word a lo que lee el modelo, por los dos caminos
 │   ├── problems.py          # Respuestas de error en formato Problem Details
 │   ├── routers/
@@ -980,10 +1000,13 @@ estimador-cag/
 │   ├── prompts/
 │   │   ├── loader.py        # Renderiza las plantillas de una versión (Jinja2)
 │   │   ├── estimation/      # Una carpeta por versión del prompt de estimación (v1, v2): plantillas y ejemplos
-│   │   └── project_facts/   # El prompt que extrae los hechos del proyecto
+│   │   ├── project_facts/   # El prompt que extrae los hechos del proyecto
+│   │   └── conversation_summary/ # El que resume los turnos que salen de la ventana
 │   ├── services/
 │   │   ├── llm_service.py   # Orquesta una estimación: prompt, cache, llamada, correcciones y métricas
 │   │   ├── conversation.py  # Un turno de una conversación: la misma estimación, con memoria
+│   │   ├── summary.py       # El resumen acumulado de los turnos que salen de la ventana
+│   │   ├── aside.py         # La forma común de las preguntas pequeñas: hechos, resumen
 │   │   ├── llm_wrapper.py   # Única puerta a los modelos (LiteLLM): reintentos, timeout y modelo de respaldo
 │   │   ├── cache.py         # Cache de respuestas en Redis: clave, lectura y escritura
 │   │   ├── semantic_cache.py # Cache por significado: vectores, candidato y comprobación
@@ -1033,6 +1056,7 @@ Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un 
 | `test_llm_wrapper.py`, `test_cache.py`, `test_semantic_cache.py` | Reintentos, modelo de respaldo y las dos caches de respuestas |
 | `test_costs.py`, `test_budget.py`, `test_budget_api.py` | Coste por llamada, gasto del día y presupuesto |
 | `test_sessions.py`, `test_conversation.py` | La ventana, la memoria y la caducidad; y conversaciones completas por la API con `httpx.AsyncClient`: qué viaja en cada turno, qué se recuerda y qué pasa cuando algo falla |
+| `test_anchors.py` | Qué frases se conservan literales y cuáles no comprometen a nadie |
 | `test_attachments.py` | Los dos caminos de los adjuntos y todas las formas en que un archivo puede estar mal. Los PDF y los Word se generan en el momento (`tests/files.py`) |
 | `test_problems.py`, `test_health.py` | Formato de los errores y estado del servicio |
 | `test_streamlit_app.py` | El formulario, con `AppTest` de Streamlit y sin abrir un navegador (para eso están los [tests en el navegador](#tests-en-el-navegador)): habla por HTTP con la aplicación FastAPI en el mismo proceso, así que recorre formulario, cliente, endpoint, servicio y plantillas |

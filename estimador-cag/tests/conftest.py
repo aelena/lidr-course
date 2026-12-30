@@ -28,6 +28,7 @@ from app.schemas.estimation import EstimationRequest
 from app.schemas.result import Estimation
 from app.services import budget, cache, llm_service, semantic_cache
 from app.services.llm_wrapper import Completion
+from app.services.summary import Summary
 from app.sessions import ProjectUpdate
 
 # Una petición como la envía un cliente.
@@ -114,14 +115,15 @@ def model(monkeypatch):
     `fact_calls`.
     """
     state = SimpleNamespace(
-        calls=[], answers=[DRAFT_JSON], fact_calls=[], facts=[json.dumps(FACTS)], tokens=(800, 90), finish_reason="stop", pieces=3
+        calls=[], answers=[DRAFT_JSON], fact_calls=[], facts=[json.dumps(FACTS)],
+        summary_calls=[], summaries=['{"summary": "Resumen de lo anterior."}'], tokens=(800, 90), finish_reason="stop", pieces=3
     )
 
     def fake_stream(model, system, messages, *, max_tokens, response_format=None, temperature=None):
-        about_facts = response_format is ProjectUpdate
-        calls, answers = (
-            (state.fact_calls, state.facts) if about_facts else (state.calls, state.answers)
-        )
+        calls, answers = {
+            ProjectUpdate: (state.fact_calls, state.facts),
+            Summary: (state.summary_calls, state.summaries),
+        }.get(response_format, (state.calls, state.answers))
         answer = answers[min(len(calls), len(answers) - 1)]
         calls.append({"model": model, "system": system, "messages": messages})
         if callable(answer) and not isinstance(answer, Exception):

@@ -168,6 +168,15 @@ class SessionState(SessionCreated):
         description="The facts of the project, which outlive the turns they came from."
     )
     documents: list[AttachmentInfo] = Field(description="The attachments, sent with every turn.")
+    agreements: list[str] = Field(
+        description=(
+            "Sentences of the client kept word for word after their turn left the window: "
+            "signed contracts, closed budgets, regulations."
+        )
+    )
+    summary: str | None = Field(
+        description="What is left of the other turns that no longer travel. Null until one leaves."
+    )
 
 
 class TurnOutcome(BaseModel):

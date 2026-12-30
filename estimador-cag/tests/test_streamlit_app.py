@@ -244,10 +244,13 @@ def test_the_sidebar_says_when_turns_have_left_the_window(model, monkeypatch, sp
     monkeypatch.setattr(spending, "max_turns", 1)
     app = _open()
 
-    _submit(app)
+    _submit(app, description="Hay NDA. Una app para que los socios reserven pista.")
+    assert "Compromisos" not in _sidebar_text(app)
     _submit(app, description="Sin pagos.")
 
-    assert "De 2 en total: los más antiguos ya no viajan al modelo" in _sidebar_text(app)
+    text = _sidebar_text(app)
+    assert "De 2 en total: los más antiguos ya no viajan al modelo" in text
+    assert "> Hay NDA." in text and "Resumen de lo anterior." in text
 
 
 def test_documents_are_attached_once_and_listed(app, model):

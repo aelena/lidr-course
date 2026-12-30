@@ -31,6 +31,7 @@ log = structlog.get_logger()
 
 PROMPTS_DIR = Path(__file__).parent
 ESTIMATION, PROJECT_FACTS = "estimation", "project_facts"
+CONVERSATION_SUMMARY = "conversation_summary"
 DEFAULT_VERSION = "v1"
 ROLES = ("system", "user")
 _EXAMPLES = TypeAdapter(list[Example])
@@ -116,13 +117,16 @@ def render_estimation_prompt(
     valores. El mensaje de sistema depende solo de las opciones de la petición, nunca
     de la descripción, así que se repite de una llamada a otra.
 
-    En una conversación termina con los hechos del proyecto, y los documentos van con
-    el mensaje de usuario. Van al final para que todo lo que se repite siga siendo un
+    En una conversación termina con los hechos del proyecto y con lo que queda de los
+    turnos que ya no viajan (compromisos y resumen), y los documentos van con el mensaje
+    de usuario. Van al final para que todo lo que se repite siga siendo un
     prefijo, que es lo que los proveedores pueden cachear.
     """
     conversation = {
         "metadata": session and session.metadata,
         "documents": [*session.documents.values()] if session else [],
         "follow_up": bool(session and session.history.total),
+        "agreements": [anchor.text for anchor in session.history.anchors] if session else [],
+        "summary": session.history.summary if session else "",
     }
     return render_prompt(ESTIMATION, version, request.model_dump(mode="json") | conversation)

@@ -68,6 +68,25 @@ def test_the_name_is_remembered_once_its_turn_has_left_the_window(say, monkeypat
     assert "Alcotán" in body["estimation"]["title"]
 
 
+def test_what_left_the_window_survives_in_the_anchors_and_the_summary(
+    say, monkeypatch, spending, client
+):
+    """El detalle de los guantes no es un hecho de la memoria: solo puede venir del resumen."""
+    monkeypatch.setattr(spending, "max_turns", 1)
+    session_id = client.post(URL).json()["session_id"]
+    for text in (
+        f"{PADEL} El presupuesto está cerrado en 30.000 €. Los utilleros trabajan con guantes, "
+        "así que su pantalla necesita botones muy grandes.",
+        "Añadid un panel web de administración.",
+        "Y notificaciones push.",
+    ):
+        body = client.post(f"{URL}/{session_id}/estimate", data={"transcript": text}).json()
+
+    session = body["session"]
+    assert session["agreements"] == ["El presupuesto está cerrado en 30.000 €."]
+    assert "guantes" in session["summary"].casefold() and "panel" in session["summary"].casefold()
+
+
 def test_a_table_of_a_word_document_counts(say):
     table = [["Módulo", "Tecnología"], ["Acceso", "Keycloak"], ["Contabilidad", "SAP Business One"]]
 

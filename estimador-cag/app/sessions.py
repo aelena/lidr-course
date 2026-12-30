@@ -3,8 +3,9 @@
 Son tres cosas, separadas porque envejecen de forma distinta:
 
 - **Historial** (`ConversationHistory`): los últimos turnos, palabra por palabra.
-  Es lo que viaja en `messages`, así que está acotado: al pasar de `MAX_TURNS`
-  se olvida el turno más antiguo.
+  Es lo que viaja en `messages`, así que está acotado: al pasar de `MAX_TURNS` sale
+  el turno más antiguo. De él quedan sus compromisos, literales (`app/anchors.py`),
+  y un resumen acumulado de lo demás (`app/services/summary.py`).
 - **Memoria** (`ProjectMetadata`): los hechos del proyecto en curso. Es pequeña,
   se reescribe tras cada turno y sobrevive a los turnos de los que salió.
 - **Documentos**: el texto de los adjuntos. Dentro de un turno viajarían una vez
@@ -37,12 +38,14 @@ from uuid import uuid4
 import structlog
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.anchors import Anchor, anchored
 from app.config import get_settings
 from app.services.llm_wrapper import Message
 
 log = structlog.get_logger()
 
-NAME_LIMIT, SCOPE_LIMIT = 120, 2000
+NAME_LIMIT, SCOPE_LIMIT, SUMMARY_LIMIT = 120, 2000, 2500
+MAX_PENDING = 6  # turnos que esperan a que se los pueda resumir
 
 
 class SessionNotFoundError(LookupError):
@@ -149,23 +152,45 @@ class Turn(NamedTuple):
 
 @dataclass(frozen=True)
 class ConversationHistory:
-    """Los últimos `max_turns` turnos de una conversación.
+    """Los últimos `max_turns` turnos de una conversación, y lo que queda de los anteriores.
 
     Guarda turnos enteros y no mensajes sueltos, así que la ventana nunca puede
     empezar con una respuesta a una pregunta que ya no está.
+
+    Un turno que sale de la ventana deja dos cosas. Sus anclas se recogen aquí mismo,
+    sin preguntar a nadie, y no se pierden aunque falle todo lo demás. El resto espera
+    en `pending` a que un modelo lo resuma: es un efecto, así que ocurre fuera.
     """
 
     max_turns: int
     turns: tuple[Turn, ...] = ()
     total: int = 0  # turnos hasta ahora, incluidos los olvidados
+    anchors: tuple[Anchor, ...] = ()
+    summary: str = ""
+    pending: tuple[Turn, ...] = ()  # fuera de la ventana y todavía sin resumir
 
     def __len__(self) -> int:
         return len(self.turns)
 
     def appended(self, user: str, assistant: str) -> Self:
-        """El historial con un turno más; si no cabe, sin el más antiguo."""
-        turns = (*self.turns, Turn(user, assistant))[-self.max_turns :]
-        return replace(self, turns=turns, total=self.total + 1)
+        """El historial con un turno más; si no cabe, el más antiguo sale de la ventana.
+
+        Los turnos pendientes también están acotados: si el resumen falla una y otra
+        vez, se olvidan los más antiguos en lugar de crecer sin fin.
+        """
+        turns = (*self.turns, Turn(user, assistant))
+        gone, kept = turns[: -self.max_turns], turns[-self.max_turns :]
+        return replace(
+            self,
+            turns=kept,
+            total=self.total + 1,
+            anchors=anchored(self.anchors, (turn.user for turn in gone)),
+            pending=(*self.pending, *gone)[-MAX_PENDING:],
+        )
+
+    def summarised(self, summary: str) -> Self:
+        """El historial con un resumen nuevo, que ya incluye los turnos pendientes."""
+        return replace(self, summary=summary[:SUMMARY_LIMIT], pending=())
 
     def to_messages_list(self, system: str) -> list[Message]:
         """Los `messages` de la próxima llamada, hasta la nueva pregunta.

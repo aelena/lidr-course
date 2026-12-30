@@ -12,8 +12,8 @@ El módulo sigue el patrón puro/impuro:
 - **Núcleo puro**: qué se pregunta, qué se recuerda de ello, qué cambios de la
   memoria se aceptan y cuál es la conversación siguiente (`advance`). Son
   funciones sin modelo, sin log y sin reloj.
-- **Borde impuro**: `learn` llama al modelo y anota el gasto; `_turn` pone los
-  efectos en orden (leer, preguntar, guardar) y deja las decisiones al núcleo.
+- **Borde impuro**: `learn` pregunta al modelo; `_turn` pone los efectos en orden
+  (leer, preguntar, aprender, resumir, guardar) y deja las decisiones al núcleo.
 
 Una conversación solo cambia cuando su turno termina bien, porque guardarla es
 el último efecto. Tras un error el cliente puede enviar el mismo mensaje otra vez,
@@ -26,23 +26,17 @@ from dataclasses import replace
 from typing import Any
 
 import structlog
-from pydantic import ValidationError
 
 from app.attachments import PDF, AttachmentError, Upload, read_attachment
 from app.config import get_settings
 from app.guardrails.input import injection_in, screen
-from app.prompts.loader import (
-    DEFAULT_VERSION,
-    PROJECT_FACTS,
-    render_estimation_prompt,
-    render_prompt,
-)
+from app.prompts.loader import DEFAULT_VERSION, PROJECT_FACTS, render_estimation_prompt
 from app.schemas.estimation import AttachmentInfo, SessionState, TurnRequest
 from app.schemas.result import Estimation
-from app.services import llm_wrapper
-from app.services.budget import record_spend
+from app.services.aside import ask_aside
 from app.services.llm_service import EstimationStream, Pipeline, answer_messages, total
-from app.services.llm_wrapper import LLMServiceError, Message, completion_cost
+from app.services.llm_wrapper import Message
+from app.services.summary import condense
 from app.sessions import Document, ProjectMetadata, ProjectUpdate, Session, sessions
 
 log = structlog.get_logger()
@@ -75,6 +69,8 @@ def state_of(session: Session) -> SessionState:
             )
             for document in session.documents.values()
         ],
+        agreements=[anchor.text for anchor in session.history.anchors],
+        summary=session.history.summary or None,
     )
 
 
@@ -167,8 +163,7 @@ def learn(
     que ha costado preguntarlo.
     """
     settings = get_settings()
-    model = settings.memory_model or settings.llm_model
-    system, user = render_prompt(
+    written, cost = ask_aside(
         PROJECT_FACTS,
         FACTS_VERSION,
         {
@@ -178,18 +173,11 @@ def learn(
             "excerpt": FACTS_EXCERPT,
             "estimation": estimation,
         },
+        ProjectUpdate,
+        model=settings.memory_model or settings.llm_model,
+        max_tokens=FACTS_MAX_TOKENS,
     )
-    cost = 0.0
-    try:
-        completion = llm_wrapper.complete(
-            model, system, [{"role": "user", "content": user}],
-            max_tokens=FACTS_MAX_TOKENS, temperature=0, response_format=ProjectUpdate,
-        )  # fmt: skip
-        cost = completion_cost(completion, model)
-        record_spend(cost, model=completion.model or model)
-        written = ProjectUpdate.model_validate_json(completion.text)
-    except (LLMServiceError, ValidationError) as error:
-        log.warning("project_facts_failed", error_type=type(error).__name__, error=str(error))
+    if written is None:
         return None, cost
     change = grounded(written, message, documents)
     if change != written:
@@ -244,9 +232,11 @@ def _turn(
         )
         estimation = result["estimation"]
         learnt, cost = learn(session.metadata, request.description, attached, estimation)
-        after = sessions.save(advance(session, request.description, attached, estimation, learnt))
+        after = advance(session, request.description, attached, estimation, learnt)
+        history, summary_cost = condense(after.history)
+        after = sessions.save(replace(after, history=history))
         return result | {
-            "cost_usd": total((result["cost_usd"], cost)),
+            "cost_usd": total((result["cost_usd"], cost, summary_cost)),
             "session": state_of(after),
             "memory_updated": learnt is not None,
         }

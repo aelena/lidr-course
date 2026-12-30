@@ -31,15 +31,20 @@ Estados: ✅ cumplido · ⏳ pendiente · 🎓 aplazado a la clase en vivo.
 
 ## De la clase en vivo
 
-| ID | Criterio | Estado |
-|---|---|---|
-| V1 | Compresión de la memoria con anclas | 🎓 |
-| V2 | Tier dinámico derivado del contexto | 🎓 |
-| V3 | Patrón Actor-Critic-Boss | 🎓 |
+Construidas el 2026-12-30, comparadas con la rama `session_05_live` de la referencia.
+
+| ID | Criterio | Estado | Evidencia |
+|---|---|---|---|
+| V1 | Compresión de la memoria con anclas | ✅ | `app/anchors.py`, `app/services/summary.py`; `tests/test_anchors.py`, `test_a_turn_that_leaves_is_summarised_and_its_commitments_stay_word_for_word`; con el modelo real, `test_what_left_the_window_survives_in_the_anchors_and_the_summary` |
+| V2 | Tier dinámico derivado del contexto | ⏳ | |
+| V3 | Patrón Actor-Critic-Boss | ⏳ | |
 
 ## Diferencias conscientes con la referencia
 
 - **Los documentos no van en el historial.** La referencia concatena el texto del adjunto al turno: viaja repetido mientras el turno está en la ventana y se olvida al salir. Aquí se guarda aparte, va una vez por llamada y no se pierde.
+- **Se ancla la frase, no el turno.** La referencia conserva el turno entero, con la respuesta del modelo y sin límite de cantidad. Aquí, solo la frase que compromete: literal, con un tope de 20, en español además de en inglés y sin caer en las negaciones.
+- **Un resumen que falla no pierde nada.** En la referencia, los turnos expulsados se pierden si el resumen falla. Aquí se quedan pendientes y se reintentan.
+- **El resumen y las anclas van en el system prompt**, detrás de la memoria, y no como un falso mensaje del usuario: el historial solo contiene lo que se dijo.
 - **El extractor escribe cambios.** El de la referencia devuelve la memoria y las tecnologías solo se acumulan, así que una descartada no se va nunca. Aquí puede quitarlas.
 - **El nombre del proyecto se comprueba.** Solo vale si alguien lo escribió y es corto; la referencia acepta lo que diga el modelo.
 - **Las caches siguen activas.** La referencia las apaga en las conversaciones. La exacta es segura, porque su clave cubre la conversación entera.

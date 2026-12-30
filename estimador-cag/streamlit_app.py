@@ -94,8 +94,14 @@ def show_project(session: dict[str, Any]) -> None:
     kept, total = session["turns_in_history"], session["turns"]
     st.caption(
         f"Historial: {kept} de {session['max_turns']} turnos."
-        + (f" De {total} en total: los más antiguos ya no viajan al modelo; la memoria, sí." if total > kept else "")
+        + (f" De {total} en total: los más antiguos ya no viajan al modelo; queda su resumen." if total > kept else "")
     )
+    if session["agreements"]:
+        st.markdown("**Compromisos** (literales)")
+        st.markdown("\n".join(f"> {text}\n" for text in session["agreements"]))
+    if session["summary"]:
+        with st.expander("Resumen de los turnos anteriores"):
+            st.write(session["summary"])
 
 
 def show_metrics(context: dict[str, Any], call: dict[str, Any] | None) -> None:
