@@ -15,6 +15,10 @@ El módulo sigue el patrón puro/impuro:
 - **Borde impuro**: `learn` pregunta al modelo; `_turn` pone los efectos en orden
   (leer, preguntar, aprender, resumir, guardar) y deja las decisiones al núcleo.
 
+Con `review`, el pipeline pasa a ser el actor de un bucle Actor-Critic-Boss
+(`app/services/review.py`). La conversación solo ve el resultado: los borradores
+intermedios no entran en el historial ni en la memoria.
+
 Una conversación solo cambia cuando su turno termina bien, porque guardarla es
 el último efecto. Tras un error el cliente puede enviar el mismo mensaje otra vez,
 con sus archivos, como si nada hubiera pasado.
@@ -23,6 +27,7 @@ con sus archivos, como si nada hubiera pasado.
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import replace
+from functools import partial
 from typing import Any
 
 import structlog
@@ -34,8 +39,10 @@ from app.prompts.loader import DEFAULT_VERSION, PROJECT_FACTS, render_estimation
 from app.schemas.estimation import AttachmentInfo, SessionState, TurnRequest
 from app.schemas.result import Estimation
 from app.services.aside import ask_aside
+from app.services.critic import audit
 from app.services.llm_service import EstimationStream, Pipeline, answer_messages, total
 from app.services.llm_wrapper import Message
+from app.services.review import reviewed
 from app.services.summary import condense
 from app.sessions import Document, ProjectMetadata, ProjectUpdate, Session, sessions
 from app.tiers import resolve
@@ -227,13 +234,20 @@ def _turn(
             tier=audience.tier,
             tier_rule=audience.rule,
         )
-        result = yield from answer_messages(
-            request,
-            version,
-            system,
-            [*history, question(user, [*ahead.documents.values()])],
-            dict(Counter(in_message) + in_files),
-            by_meaning=ahead.is_blank,
+        asked = [*history, question(user, [*ahead.documents.values()])]
+        masked = dict(Counter(in_message) + in_files)
+
+        def actor(extra: Sequence[Message] = ()) -> Pipeline:
+            """El pipeline de siempre; `extra` le devuelve un borrador con sus defectos."""
+            return answer_messages(
+                request, version, system, [*asked, *extra], masked,
+                by_meaning=ahead.is_blank and not extra,
+            )  # fmt: skip
+
+        result = yield from (
+            reviewed(request, actor, partial(audit, ahead, request), get_settings().max_review_rounds)
+            if request.review
+            else actor()
         )
         estimation = result["estimation"]
         learnt, cost = learn(session.metadata, request.description, attached, estimation)

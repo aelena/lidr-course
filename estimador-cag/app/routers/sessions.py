@@ -41,6 +41,9 @@ def turn_form(
         Tier | None,
         Form(description="Who will read it. Left out, it is worked out from the conversation."),
     ] = None,
+    review: Annotated[
+        bool, Form(description="Audit the estimation before returning it. Slower and dearer.")
+    ] = False,
 ) -> TurnRequest:
     """Los campos tipados del formulario. Las opciones tienen valor por defecto, así que
     basta con una transcripción."""
@@ -50,6 +53,7 @@ def turn_form(
         detail_level=detail_level,
         output_format=output_format,
         tier=tier,
+        review=review,
     )
 
 
@@ -109,7 +113,8 @@ def stream_in_session(
     """El mismo turno como Server-Sent Events, con los de `/estimate/stream`.
 
     El texto llega antes de que se extraigan los hechos del proyecto; estos vienen en
-    el `session` del evento `done`.
+    el `session` del evento `done`. Con `review` hay además un evento `review`, con el
+    número de ronda (`round`), cada vez que el crítico empieza a leer un borrador.
     """
     yield from sse_events(
         lambda: stream_turn(session_id, request, files, prompt_version),

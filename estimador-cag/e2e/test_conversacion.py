@@ -89,6 +89,18 @@ def test_three_turns_with_a_document_and_the_memory_in_sight(form, cdp, model, s
     shot("03-conversacion")
 
 
+def test_a_review_sends_the_draft_back_and_shows_its_rounds(form, model, shot):
+    form.get_by_text("Revisión crítica", exact=True).click()
+    say(form, PADEL, turn=1)
+
+    main(form).get_by_text("Revisión crítica: superada (2 borradores)").click()
+    expect(main(form).get_by_text("Ronda 1 · 250 horas · devuelta con sus defectos")).to_be_visible()
+    expect(main(form).get_by_text("Ronda 2 · 280 horas · aceptada · es la que ves")).to_be_visible()
+    expect(total_of(form)).to_contain_text("280")
+    assert len(model) == 2
+    shot("05-revision")
+
+
 def test_an_earlier_turn_can_be_read_again(form):
     say(form, PADEL, turn=1)
     say(form, "Sin pagos.", turn=2)

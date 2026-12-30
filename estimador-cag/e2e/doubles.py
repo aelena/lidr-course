@@ -8,6 +8,7 @@ memoria: responde a partir del prompt y de nada más.
 import json
 import re
 
+from app.schemas.review import Audit
 from app.sessions import ProjectUpdate
 from tests.conftest import DRAFT
 
@@ -28,8 +29,20 @@ def estimate(system: str, messages: list[dict]) -> str:
         phases.append(_phase("Acceso con Keycloak", "Inicio de sesión único.", "development", 25))
     if "sin pagos" in said.casefold():
         phases[2] = _phase("Backend de reservas", "Pistas y horarios.", "development", 45)
+    if "An independent reviewer found" in said:
+        qa = qa | {"hours": 60}
     title = "Alcotán" if "Alcotán" in known else DRAFT["title"]
     return json.dumps(DRAFT | {"title": title, "phases": [*phases, qa]}, ensure_ascii=False)
+
+
+def audit(question: str) -> str:
+    """El cotejo del crítico: las pruebas le parecen cortas hasta que el actor las amplía."""
+    phases = [
+        {"phase": int(number), "answers_to": "delivery",
+         "usual_hours_min": 70 if "QA" in name else int(hours), "usual_hours_max": 90 if "QA" in name else int(hours)}
+        for number, name, hours in re.findall(r"Phase (\d+): (.*) \((\d+) hours", question)
+    ]  # fmt: skip
+    return Audit(ruled_out=[], requirements=[], phases=phases).model_dump_json()
 
 
 NAMES = ("Flutter", "Stripe", "SAP Business One", "Keycloak")

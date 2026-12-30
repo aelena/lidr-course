@@ -141,7 +141,7 @@ def _sse_events(lines: Iterator[str]) -> Iterator[tuple[str, Any]]:
 class EstimationStream:
     """La estimación de un mensaje de una conversación, en streaming desde la API.
 
-    `on_progress` recibe por dónde va el modelo (`attempt`, `phases`) hasta que llega
+    `on_progress` recibe por dónde va el modelo (`attempt`, `phases`, o `round` al revisar) hasta que llega
     el texto. Una vez iterado hasta el final, `result` tiene la estimación como datos,
     las métricas de la llamada y la conversación después de ella. No se envía nada
     hasta que empieza la iteración.
@@ -180,7 +180,7 @@ class EstimationStream:
                 for event, data in _sse_events(response.iter_lines()):
                     if event == "token":
                         yield data
-                    elif event == "progress":
+                    elif event in ("progress", "review"):
                         self._on_progress(data)
                     elif event == "done":
                         self.result = data

@@ -26,6 +26,7 @@ os.environ.update(DAILY_BUDGET_USD="", COST_ALERT_USD="", LOG_LEVEL="WARNING")
 from app.main import app  # noqa: E402
 from app.services import budget, llm_service  # noqa: E402
 from app.services.llm_service import Completion  # noqa: E402
+from app.schemas.review import Audit  # noqa: E402
 from app.sessions import ProjectUpdate  # noqa: E402
 from e2e import doubles  # noqa: E402
 from e2e.page import SUBMIT  # noqa: E402
@@ -67,6 +68,8 @@ def model():
     def fake_stream(model, system, messages, *, max_tokens, response_format=None, temperature=None):
         if response_format is ProjectUpdate:
             return Completion(doubles.facts(messages[-1]["content"]), "stop", 310, 20)
+        if response_format is Audit:
+            return Completion(doubles.audit(messages[-1]["content"]), "stop", 900, 120)
         calls.append({"system": system, "user": messages[-1]["content"]})
         answer = doubles.estimate(system, messages)
         for start in range(0, len(answer), PIECE):

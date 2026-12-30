@@ -126,6 +126,25 @@ def test_the_page_explains_the_reader_the_api_worked_out(app, model):
     assert "**Se escribe para:** Dirección (el cliente dice quién lo va a leer)" in _sidebar_text(app)
 
 
+def test_a_reviewed_estimation_shows_what_was_found_in_each_round(app, model):
+    lacks = {"ruled_out": [], "requirements": [{"asked": "un panel", "covered_by": ""}], "phases": []}
+    model.audits = [json.dumps(lacks), json.dumps(lacks | {"requirements": []})]
+    app.checkbox[0].check()
+    _submit(app)
+
+    (review,) = [e for e in app.main.expander if "Revisión crítica" in e.label]
+    text = "\n".join(e.value for e in (*review.markdown, *review.caption))
+    assert review.label == "Revisión crítica: superada (2 borradores)"
+    assert "**Ronda 1** · 250 horas · devuelta con sus defectos" in text and '"un panel"' in text
+    assert "**Ronda 2** · 250 horas · aceptada · **es la que ves**" in text
+
+
+def test_a_review_is_only_made_when_asked_for(app, model):
+    _submit(app)
+
+    assert model.critic_calls == [] and not any("Revisión" in e.label for e in app.main.expander)
+
+
 def test_every_rule_has_an_explanation_on_the_page():
     page = APP.read_text(encoding="utf-8")
 

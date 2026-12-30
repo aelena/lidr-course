@@ -101,6 +101,15 @@ def test_the_reader_changes_the_words_and_not_the_hours(client):
     assert max(hours) < 1.4 * min(hours)
 
 
+def test_a_reviewed_estimation_covers_what_was_asked_for(client):
+    session_id = client.post(URL).json()["session_id"]
+    form = {"transcript": f"{PADEL} Con un panel web para recepción.", "project_type": "mobile_app", "review": "true"}
+    body = client.post(f"{URL}/{session_id}/estimate", data=form).json()
+
+    assert body["review"]["decision"] in ("accept", "synthesize") and "panel" in words_of(body)
+    assert body["session"]["turns"] == 1
+
+
 def test_a_table_of_a_word_document_counts(say):
     table = [["Módulo", "Tecnología"], ["Acceso", "Keycloak"], ["Contabilidad", "SAP Business One"]]
 

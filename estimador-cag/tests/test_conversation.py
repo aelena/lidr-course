@@ -404,6 +404,87 @@ async def test_an_audience_that_does_not_exist_is_rejected(say, model):
     assert (await say(tier="ceo")).status_code == 422 and model.calls == []
 
 
+# --- la revisión crítica ------------------------------------------------------------------------
+
+
+def audit(*missing: str) -> str:
+    """Lo que escribe el crítico cuando no encuentra unas cosas y otras tres sí."""
+    found = [{"asked": f"cosa {n}", "covered_by": "sí"} for n in range(3)]
+    return json.dumps({
+        "ruled_out": [],
+        "requirements": [*found, *({"asked": text, "covered_by": ""} for text in missing)],
+        "phases": [],
+    })  # fmt: skip
+
+
+async def test_without_asking_for_it_nothing_is_reviewed(say, model):
+    assert (await say()).json()["review"] is None and model.critic_calls == []
+
+
+async def test_a_reviewed_turn_is_one_turn_however_many_drafts_it_took(say, model):
+    model.answers = [DRAFT_JSON, json.dumps(DRAFT | {"title": "Segundo"})]
+    model.audits = [audit("un panel"), audit()]
+
+    body = (await say(review="true")).json()
+
+    assert body["estimation"]["title"] == "Segundo" and "Segundo" in body["text"]
+    assert [r["decision"] for r in body["review"]["rounds"]] == ["iterate", "accept"]
+    assert (body["session"]["turns"], len(model.fact_calls)) == (1, 1)
+    await say("Seguimos.")
+    assert [m["role"] for m in model.calls[-1]["messages"]] == ["user", "assistant", "user"]
+    assert "un panel" not in json.dumps(model.calls[-1]["messages"])
+
+
+async def test_the_critic_reads_what_the_conversation_knows_and_not_the_prompt_of_the_actor(say, model):
+    model.facts = [facts(technologies_added=["Flutter"])]
+    await say("Una app en Flutter.")
+    await say("Con esta especificación.", ("spec.pdf", pdf("Con Keycloak.")), review="true", tier="pm")
+
+    (call,) = model.critic_calls
+    question = call["messages"][0]["content"]
+    for text in ("- Una app en Flutter.", "Con esta especificación.", "Con Keycloak.", '"Flutter"',
+                 DRAFT["title"], "Phase 0: Diseño UI/UX (40 hours, design)"):  # fmt: skip
+        assert text in question
+    assert "examples" not in call["system"]
+
+
+async def test_the_open_defects_of_a_review_are_warnings(say, model, monkeypatch, spending):
+    monkeypatch.setattr(spending, "max_review_rounds", 2)
+    model.audits = [audit("un panel")]
+
+    body = (await say(review="true")).json()
+
+    assert body["review"]["decision"] == "synthesize" and len(model.calls) == 2
+    assert body["warnings"] == ['phases: No phase covers what the client asked for: "un panel".']
+
+
+@pytest.mark.parametrize("broken", [LLMServiceError("down"), "esto no es JSON"], ids=["provider", "not-json"])
+async def test_without_a_critic_the_estimation_says_it_was_not_reviewed(say, model, broken):
+    model.audits = [broken]
+
+    body = (await say(review="true")).json()
+
+    assert (body["text"], body["review"]["decision"]) == (ANSWER, "unreviewed")
+
+
+async def test_the_critic_may_have_a_model_of_its_own(say, model, monkeypatch, spending):
+    monkeypatch.setattr(spending, "critic_model", "gpt-4o")
+    await say(review="true")
+
+    assert (model.calls[0]["model"], model.critic_calls[0]["model"]) == ("gpt-4o-mini", "gpt-4o")
+
+
+async def test_the_stream_says_when_a_draft_is_being_reviewed(say, model):
+    model.audits = [audit("un panel"), audit()]
+
+    response = await say(review="true", path="/stream")
+
+    seen = [(event, data) for event, data in events(response) if event != "progress"]
+    assert [event for event, _ in seen] == ["review", "review", "token", "done"]
+    assert [data["round"] for event, data in seen if event == "review"] == [1, 2]
+    assert seen[-1][1]["review"]["chosen_round"] == 2
+
+
 # --- los documentos ------------------------------------------------------------------------------
 
 

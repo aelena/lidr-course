@@ -68,8 +68,16 @@ class Answer:
     warnings: tuple[str, ...] = ()  # lo que se le pidió corregir al modelo y no corrigió
 
 
+@dataclass(frozen=True)
+class Reviewing:
+    """Hay un borrador entero y lo está leyendo el crítico."""
+
+    round: int
+
+
 # Lo que entrega un stream: progreso y después el texto. El valor de retorno es el resultado.
-Pipeline = Generator[Progress | str, None, dict[str, Any]]
+Step = Progress | Reviewing | str
+Pipeline = Generator[Step, None, dict[str, Any]]
 
 
 # ---------------------------------------------------------------------------
@@ -297,7 +305,7 @@ class EstimationStream:
         self._pipeline = pipeline
         self.result: dict[str, Any] | None = None
 
-    def __iter__(self) -> Iterator[Progress | str]:
+    def __iter__(self) -> Iterator[Step]:
         self.result = yield from self._pipeline
 
 

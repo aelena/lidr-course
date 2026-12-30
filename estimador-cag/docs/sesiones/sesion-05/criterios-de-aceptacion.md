@@ -37,7 +37,7 @@ Construidas el 2026-12-30, comparadas con la rama `session_05_live` de la refere
 |---|---|---|---|
 | V1 | Compresión de la memoria con anclas | ✅ | `app/anchors.py`, `app/services/summary.py`; `tests/test_anchors.py`, `test_a_turn_that_leaves_is_summarised_and_its_commitments_stay_word_for_word`; con el modelo real, `test_what_left_the_window_survives_in_the_anchors_and_the_summary` |
 | V2 | Tier dinámico derivado del contexto | ✅ | `app/tiers.py`; `tests/test_tiers.py`, `test_the_audience_is_worked_out_and_explained`; con el modelo real, `test_the_reader_changes_the_words_and_not_the_hours` |
-| V3 | Patrón Actor-Critic-Boss | ⏳ | |
+| V3 | Patrón Actor-Critic-Boss | ✅ | `app/boss.py`, `app/services/{critic,review}.py`; `tests/test_boss.py`, `test_a_reviewed_turn_is_one_turn_however_many_drafts_it_took`; en el navegador, `test_a_review_sends_the_draft_back_and_shows_its_rounds`; con el modelo real, `test_a_reviewed_estimation_covers_what_was_asked_for` |
 
 ## Diferencias conscientes con la referencia
 
@@ -46,6 +46,10 @@ Construidas el 2026-12-30, comparadas con la rama `session_05_live` de la refere
 - **Un resumen que falla no pierde nada.** En la referencia, los turnos expulsados se pierden si el resumen falla. Aquí se quedan pendientes y se reintentan.
 - **El resumen y las anclas van en el system prompt**, detrás de la memoria, y no como un falso mensaje del usuario: el historial solo contiene lo que se dijo.
 - **El tier se hereda y se dice quién lee.** El de la referencia se recalcula con cada mensaje, así que el tono vuelve al neutro en cuanto uno no trae señales. Aquí se conserva, y además reconoce lo que dice el cliente ("para el comité").
+- **El crítico coteja y el código juzga.** El de la referencia da un veredicto y la gravedad de cada defecto. Medido con `gpt-4o-mini`, ese diseño marcaba 9 de 9 estimaciones correctas; cotejando, 0 de 9.
+- **La revisión es un campo (`review`), no otro endpoint.** `/estimate-acb` en la referencia; aquí vale igual para la respuesta entera y para el streaming.
+- **Al agotar las rondas gana el mejor borrador**, no el último, y sus defectos van en `warnings` en vez de escritos en el texto del cliente. Un crítico que falla se declara (`unreviewed`); la referencia lo da por aceptado.
+- **Sin evaluación con dataset.** La rama del directo trae además `evals/`, un dataset con métricas. No es una de las tres piezas y no se ha hecho.
 - **El extractor escribe cambios.** El de la referencia devuelve la memoria y las tecnologías solo se acumulan, así que una descartada no se va nunca. Aquí puede quitarlas.
 - **El nombre del proyecto se comprueba.** Solo vale si alguien lo escribió y es corto; la referencia acepta lo que diga el modelo.
 - **Las caches siguen activas.** La referencia las apaga en las conversaciones. La exacta es segura, porque su clave cubre la conversación entera.

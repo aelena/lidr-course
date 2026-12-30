@@ -28,6 +28,7 @@ from app.services import budget
 from app.services.llm_service import (
     EstimationStream,
     Progress,
+    Reviewing,
     generate_estimation,
     stream_estimation,
 )
@@ -53,11 +54,13 @@ def sse_events(
     try:
         stream = start()
         for step in stream:
-            yield (
-                ServerSentEvent(event="progress", data=asdict(step))
-                if isinstance(step, Progress)
-                else ServerSentEvent(event="token", data=step)
-            )
+            match step:
+                case Progress():
+                    yield ServerSentEvent(event="progress", data=asdict(step))
+                case Reviewing():
+                    yield ServerSentEvent(event="review", data=asdict(step))
+                case text:
+                    yield ServerSentEvent(event="token", data=text)
     except tuple(SERVICE_PROBLEMS) as exc:
         log.warning("estimation_stream_error", error_type=type(exc).__name__, error=str(exc))
         yield ServerSentEvent(event="error", data=SERVICE_PROBLEMS[type(exc)](exc, path))

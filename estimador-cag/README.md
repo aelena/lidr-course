@@ -15,6 +15,7 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 - Página en Streamlit, cliente HTTP de la API: mensaje, documentos, tipo de proyecto, nivel de detalle y formato de salida, con la memoria del proyecto siempre a la vista. Mientras el modelo escribe se ve por qué fase va; la estimación aparece cuando está validada.
 - Conversaciones: cada mensaje añade, cambia o corrige el proyecto y se estima como queda. El historial es una ventana de los últimos turnos; los hechos del proyecto (nombre, equipo, tecnologías, alcance) se guardan aparte y no se olvidan. De los turnos que salen de la ventana quedan sus compromisos, literales, y un resumen.
 - Estimación escrita para quien la va a leer (dirección, gestión del proyecto o equipo técnico), que se deduce de la conversación y se explica en la página.
+- Revisión crítica opcional (Actor-Critic-Boss): un segundo modelo coteja la estimación con lo que se pidió y el servicio decide si se acepta, se reescribe o se entrega con reservas.
 - Adjuntos en PDF y Word, leídos en el servicio o enviados a la Files API del proveedor, según la configuración.
 - Contrato tipado con Pydantic: la petición es una descripción acotada y tres enums; cualquier otra cosa se rechaza con un `422` antes de llegar al modelo.
 - Salida estructurada: el modelo rellena un JSON con horas y perfiles, y el servicio calcula costes y totales y escribe el texto. El modelo no suma, así que no puede sumar mal. Una respuesta que no cumple el contrato se le devuelve con la lista de lo que falla.
@@ -99,7 +100,7 @@ flowchart TB
 
     subgraph SERVICE["SERVICE LAYER"]
         direction LR
-        TURN["<i>app/services/conversation.py</i><br/><b>estimate_turn() · stream_turn() · learn()</b><br/><i>reúne lo recordado · estima · apunta los hechos</i>"]
+        TURN["<i>app/services/conversation.py</i><br/><b>estimate_turn() · stream_turn() · learn()</b><br/><i>reúne lo recordado · estima · revisa, si se pide · apunta los hechos · resume</i>"]
         FILES["<i>app/attachments.py</i><br/><b>read_attachment()</b><br/><i>PDF y Word → texto, o subida al proveedor</i>"]
         LLM["<i>app/services/llm_service.py</i><br/><b>generate_estimation() · stream_estimation()</b><br/><i>prompt · cache · llamada · validación y correcciones · métricas</i>"]
         WRAPPER["<i>app/services/llm_wrapper.py</i><br/><b>stream() · complete() · upload_file()</b><br/><i>única puerta a los modelos: salida JSON · reintentos · timeout · modelo de respaldo · log llm_call</i>"]
@@ -221,6 +222,8 @@ cp .env.example .env
 | `MAX_TURNS` | Turnos de una conversación (mensaje y respuesta) que viajan en cada llamada. Ver [Conversaciones](#conversaciones) | `6` |
 | `SESSION_TTL_SECONDS` | Segundos que se guarda una conversación que nadie usa | `7200` (dos horas) |
 | `MEMORY_MODEL` | Modelo que extrae los hechos del proyecto después de cada turno y resume los que salen de la ventana | Sin valor: `LLM_MODEL` |
+| `CRITIC_MODEL` | Modelo que coteja la estimación con lo pedido cuando se pide una revisión. Ver [Revisión crítica](#revisión-crítica) | Sin valor: `LLM_MODEL` |
+| `MAX_REVIEW_ROUNDS` | Borradores que se escriben como mucho en una revisión, de 1 a 5 | `3` |
 | `ATTACHMENT_MODE` | `extract` (lee aquí el PDF o el Word y envía su texto) o `upload` (sube el PDF a la Files API del proveedor). Ver [Adjuntos](#adjuntos) | `extract` |
 | `MAX_ATTACHMENTS` | Documentos que admite una conversación | `5` |
 | `MAX_ATTACHMENT_MB` | Tamaño máximo de cada archivo, en MB | `10` |
@@ -285,6 +288,8 @@ Al abrir la página empieza una conversación. El primer mensaje cuenta el proye
 | Tipo de proyecto | Desplegable | Producto web (SaaS), App móvil, Herramienta interna, Pipeline de datos |
 | Nivel de detalle | Botones de opción | Resumen, Medio, Detallado |
 | Formato de salida | Botones de opción | Tabla de fases, Lista de partidas, Texto narrativo |
+| Para quién se escribe | Desplegable | Automática, Dirección, Gestión del proyecto, Equipo técnico, General |
+| Revisión crítica | Casilla | Coteja la estimación con lo pedido y la reescribe si hace falta. Tarda y cuesta más |
 | Versión del prompt | Desplegable | Las que informa la API (`v1`, `v2`); no forma parte del cuerpo de la petición, viaja en la query |
 
 Al pulsar "Generar estimación", la página envía el mensaje a `POST /api/v1/sessions/{session_id}/estimate/stream`. Mientras el modelo escribe, dice cuántas fases lleva (y si está corrigiendo una respuesta rechazada); el texto aparece de una vez, cuando la estimación ya está validada. Si algo falla, el formulario conserva lo escrito y los archivos, para corregirlo o reintentar.
@@ -303,8 +308,8 @@ La barra lateral (se pliega con la flecha de su esquina) muestra, sin permitir e
 
 | Sección | Contenido |
 |---|---|
-| Memoria del proyecto | Lo que el servicio ha apuntado: nombre, equipo, tecnologías y alcance; los documentos adjuntos, y cuántos turnos viajan todavía al modelo. Es el `project_metadata` de la API, y permite ver si el extractor se ha equivocado |
-| Última llamada | Modelo y proveedor, versión del prompt, un aviso si la respuesta salió de la cache, tokens de entrada, tokens de salida, tiempo total, tiempo hasta el primer token y coste en USD. Los tokens y los tiempos son los de la estimación; el coste incluye también extraer los hechos |
+| Memoria del proyecto | Lo que el servicio ha apuntado: nombre, equipo, tecnologías y alcance; para quién se escribe y por qué; los documentos adjuntos; cuántos turnos viajan todavía al modelo, y los compromisos y el resumen de los que ya no. Es el `project_metadata` de la API, y permite ver si el extractor se ha equivocado |
+| Última llamada | Modelo y proveedor, versión del prompt, un aviso si la respuesta salió de la cache, tokens de entrada, tokens de salida, tiempo total, tiempo hasta el primer token y coste en USD. Los tokens y los tiempos son los de la estimación; el coste incluye también la revisión, los hechos y el resumen |
 | Gasto de hoy | Lo que la API lleva gastado en el día UTC y, si hay presupuesto diario, el presupuesto y una barra con la parte consumida. Lo informa `GET /api/v1/usage` |
 | System prompt | El mensaje de sistema que recibirá el próximo mensaje con las últimas opciones; termina con la memoria del proyecto. Lo informa `GET /api/v1/context?session_id=` |
 | Ejemplos incluidos | Las estimaciones anteriores que viajan dentro del system prompt, cada una con su descripción, sus horas y su coste |
@@ -422,6 +427,7 @@ El cuerpo es `multipart/form-data`, porque lleva archivos:
 | `attachments` | Opcional y repetible. PDF (`.pdf`) o Word (`.docx`). Ver [Adjuntos](#adjuntos) |
 | `project_type`, `detail_level`, `output_format` | Los mismos que en `/estimate`. Aquí tienen valor por defecto: `web_saas`, `medium`, `phases_table` |
 | `tier` | Opcional: `executive`, `pm`, `developer` o `default`. Si falta, se deduce. Ver [Para quién se escribe](#para-quién-se-escribe) |
+| `review` | Opcional, `false` por defecto: revisar la estimación antes de devolverla. Ver [Revisión crítica](#revisión-crítica) |
 
 La respuesta es la de `/estimate` más el estado de la conversación:
 
@@ -534,6 +540,37 @@ El mismo trabajo se cuenta de otra forma a un comité de dirección, a quien lle
 | 7 | Nada de nada | `default`: el prompt no dice nada del lector |
 
 Son reglas y no un modelo porque el resultado se tiene que poder explicar: `session.audience` dice el tier y la regla que lo decidió, y la página lo muestra. La regla 6 evita que un "sin pagos" devuelva el tono neutro a una conversación con un comité.
+
+#### Revisión crítica
+
+Con `review=true`, una estimación pasa por el patrón Actor-Critic-Boss antes de devolverse:
+
+```mermaid
+flowchart LR
+    A["<b>Actor</b><br/><i>answer_messages: el<br/>pipeline de siempre</i>"] -- "borrador" --> C["<b>Crítico</b><br/><i>app/services/critic.py<br/>lo coteja con lo pedido</i>"]
+    C -- "qué cubre cada petición,<br/>horas normales por fase" --> B{"<b>Boss</b><br/><i>app/boss.py · puro<br/>deduce los defectos y decide</i>"}
+    B -- "iterate: con sus defectos" --> A
+    B -- "accept" --> R["Se devuelve tal cual"]
+    B -- "synthesize:<br/>sin más rondas" --> S["El mejor borrador,<br/>con la mitad de confianza<br/>y los defectos en warnings"]
+```
+
+- **El crítico no juzga: coteja.** Apunta qué parte de la estimación cubre cada cosa que pidió el cliente, a qué responde cada fase y cuántas horas le parecen normales. Los defectos los deduce el código: trabajo que falta, trabajo que nadie pidió, horas a menos de la mitad o a más del doble de lo normal y una fase con más del 70 % del total.
+- **Por qué así.** La primera versión pedía al crítico una lista de defectos con su gravedad, y `gpt-4o-mini` encontraba uno serio en todas las estimaciones, también en las correctas: cada revisión habría agotado siempre las rondas. Medido sobre tres proyectos, con el defecto puesto a mano:
+
+  | Crítico | Falsas alarmas | Defectos detectados |
+  |---|---:|---:|
+  | Lista de defectos, `gpt-4o-mini` | 9 de 9 | 36 de 36 (los marca siempre) |
+  | Cotejo, `gpt-4o-mini` | 0 de 9 | 25 de 36 |
+  | Cotejo, `gpt-4o` | 0 de 6 | 22 de 24 |
+
+  Son pocas muestras: valen para elegir el diseño, no como tasa de acierto. Con `CRITIC_MODEL=gpt-4o` se detecta más, y solo el crítico pasa a costar lo de ese modelo.
+- **El boss no llama a ningún modelo**, así que el mismo cotejo lleva siempre a la misma decisión. Si se agotan las rondas (`MAX_REVIEW_ROUNDS`) devuelve el borrador con defectos menos graves, que no siempre es el último.
+- **Nada de lo rechazado se enseña ni se recuerda.** El texto se envía cuando el boss ha decidido, y en el historial entra solo la estimación final. En streaming, un evento `review` avisa de cada ronda.
+- **Si el crítico falla**, la estimación se devuelve con `review.decision` a `unreviewed`: no se hace pasar por revisada. Si lo que falla es un segundo borrador, vale el primero.
+
+La respuesta lleva en `review` la decisión, el borrador elegido y los defectos de cada ronda; la página lo muestra debajo de la estimación. Sin `review`, que es lo normal, no se paga ninguna llamada de más.
+
+![Una estimación revisada: el primer borrador volvió al actor con sus defectos y el segundo se aceptó](docs/capturas/05-revision.png)
 
 #### Cómo se extraen los hechos
 
@@ -1008,6 +1045,7 @@ estimador-cag/
 │   ├── sessions.py          # Lo que se recuerda de una conversación: historial, memoria y documentos
 │   ├── anchors.py           # Qué frases del cliente se conservan literales (puro)
 │   ├── tiers.py             # Para quién se escribe la estimación, por reglas (puro)
+│   ├── boss.py              # Qué defectos tiene una estimación revisada y qué se hace con ellos (puro)
 │   ├── attachments.py       # De un PDF o un Word a lo que lee el modelo, por los dos caminos
 │   ├── problems.py          # Respuestas de error en formato Problem Details
 │   ├── routers/
@@ -1015,17 +1053,21 @@ estimador-cag/
 │   │   └── sessions.py      # Endpoints de las conversaciones
 │   ├── schemas/
 │   │   ├── estimation.py    # Schemas de request y response
+│   │   ├── review.py        # El cotejo que rellena el crítico y la traza de una revisión
 │   │   └── result.py        # La estimación como datos: lo que rellena el modelo, tarifas y cálculos
 │   ├── prompts/
 │   │   ├── loader.py        # Renderiza las plantillas de una versión (Jinja2)
 │   │   ├── estimation/      # Una carpeta por versión del prompt de estimación (v1, v2): plantillas y ejemplos
 │   │   ├── project_facts/   # El prompt que extrae los hechos del proyecto
+│   │   ├── critic/          # El que coteja una estimación con lo pedido
 │   │   └── conversation_summary/ # El que resume los turnos que salen de la ventana
 │   ├── services/
 │   │   ├── llm_service.py   # Orquesta una estimación: prompt, cache, llamada, correcciones y métricas
 │   │   ├── conversation.py  # Un turno de una conversación: la misma estimación, con memoria
 │   │   ├── summary.py       # El resumen acumulado de los turnos que salen de la ventana
-│   │   ├── aside.py         # La forma común de las preguntas pequeñas: hechos, resumen
+│   │   ├── review.py        # El bucle Actor-Critic-Boss
+│   │   ├── critic.py        # La pregunta al crítico
+│   │   ├── aside.py         # La forma común de las preguntas pequeñas: hechos, resumen y cotejo
 │   │   ├── llm_wrapper.py   # Única puerta a los modelos (LiteLLM): reintentos, timeout y modelo de respaldo
 │   │   ├── cache.py         # Cache de respuestas en Redis: clave, lectura y escritura
 │   │   ├── semantic_cache.py # Cache por significado: vectores, candidato y comprobación
@@ -1077,6 +1119,7 @@ Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un 
 | `test_sessions.py`, `test_conversation.py` | La ventana, la memoria y la caducidad; y conversaciones completas por la API con `httpx.AsyncClient`: qué viaja en cada turno, qué se recuerda y qué pasa cuando algo falla |
 | `test_anchors.py` | Qué frases se conservan literales y cuáles no comprometen a nadie |
 | `test_tiers.py` | Qué señales deciden para quién se escribe, cuáles no y en qué orden |
+| `test_boss.py` | Qué es un defecto, qué decide el boss y el bucle entero, con un actor y un crítico que son funciones del test |
 | `test_attachments.py` | Los dos caminos de los adjuntos y todas las formas en que un archivo puede estar mal. Los PDF y los Word se generan en el momento (`tests/files.py`) |
 | `test_problems.py`, `test_health.py` | Formato de los errores y estado del servicio |
 | `test_streamlit_app.py` | El formulario, con `AppTest` de Streamlit y sin abrir un navegador (para eso están los [tests en el navegador](#tests-en-el-navegador)): habla por HTTP con la aplicación FastAPI en el mismo proceso, así que recorre formulario, cliente, endpoint, servicio y plantillas |
@@ -1110,7 +1153,7 @@ El modelo simulado (`e2e/doubles.py`) no repite una respuesta fija: busca unas p
 | Archivo | Qué comprueba |
 |---|---|
 | `test_formulario.py` | La página y sus campos, la respuesta pintada como una tabla HTML, las cifras del panel lateral, que las opciones elegidas con el ratón llegan al modelo y que un error se lee en la página |
-| `test_conversacion.py` | Tres turnos con un PDF y la memoria cambiando a la vista; releer un turno anterior; empezar de nuevo; dos pestañas, dos conversaciones; un escaneado rechazado sin perder el mensaje; un doble clic impaciente |
+| `test_conversacion.py` | Tres turnos con un PDF y la memoria cambiando a la vista; releer un turno anterior; empezar de nuevo; dos pestañas, dos conversaciones; un escaneado rechazado sin perder el mensaje; un doble clic impaciente; una estimación revisada en dos rondas |
 | `test_conversacion.py`, por CDP | Que el navegador solo habla con el formulario (ni con la API ni con el proveedor, y sin rastro de la clave), que no hay errores en la consola, que la página cabe en un móvil y que funciona con una red lenta |
 
 Playwright maneja la página como lo haría una persona. Lo que una persona no hace (mirar el tráfico, leer la consola, hacerse pasar por un móvil, filmar la pantalla) se le pide directamente a Chromium por el [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/), en `e2e/cdp.py`.

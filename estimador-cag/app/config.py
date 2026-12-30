@@ -44,6 +44,10 @@ class Settings(BaseSettings):
     session_ttl_seconds: int = Field(default=7200, gt=0)
     # Modelo que anota los hechos del proyecto después de cada turno. None = LLM_MODEL.
     memory_model: str | None = None
+    # Revisión crítica: el modelo que audita la estimación (None = LLM_MODEL) y cuántos
+    # borradores se escriben como mucho antes de quedarse con el mejor.
+    critic_model: str | None = None
+    max_review_rounds: int = Field(default=3, ge=1, le=5)
     # "extract" lee aquí los adjuntos; "upload" envía los PDF a la Files API del proveedor.
     attachment_mode: Literal["extract", "upload"] = "extract"
     max_attachments: int = Field(default=5, ge=1)  # por conversación
@@ -63,6 +67,7 @@ class Settings(BaseSettings):
         "moderation_model",
         "redis_url",
         "memory_model",
+        "critic_model",
         mode="before",
     )
     @classmethod

@@ -11,6 +11,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.schemas.result import Estimation
+from app.schemas.review import ReviewTrace
 from app.sessions import ProjectMetadata
 from app.tiers import Tier
 
@@ -80,6 +81,10 @@ class TurnRequest(EstimationRequest):
     tier: Tier | None = Field(
         default=None,
         description="Who will read the estimation. Null: it is worked out from the conversation.",
+    )
+    review: bool = Field(
+        default=False,
+        description="Have an independent critic audit the estimation, and rewrite it if needed.",
     )
 
 
@@ -201,6 +206,9 @@ class TurnOutcome(BaseModel):
     session: SessionState = Field(description="The conversation after this turn.")
     memory_updated: bool = Field(
         description="False when the facts could not be extracted: they stay as they were."
+    )
+    review: ReviewTrace | None = Field(
+        default=None, description="What the critic found in each round. Null without a review."
     )
 
 

@@ -65,8 +65,38 @@ def show_notes(call: dict[str, Any]) -> None:
         st.warning("No se han podido apuntar los datos del proyecto de este mensaje: siguen los de antes.")
 
 
+DECISIONS = {
+    "accept": "aceptada",
+    "iterate": "devuelta con sus defectos",
+    "synthesize": "sin más rondas",
+    "unreviewed": "no se pudo revisar",
+}
+
+
+def show_review(review: dict[str, Any]) -> None:
+    """La auditoría de una estimación revisada: qué encontró el crítico en cada borrador."""
+    rounds, chosen = review["rounds"], review["chosen_round"]
+    drafts = f"{len(rounds)} {'borrador' if len(rounds) == 1 else 'borradores'}"
+    title = {
+        "accept": f"Revisión crítica: superada ({drafts})",
+        "synthesize": f"Revisión crítica: con reservas (el mejor de {drafts})",
+        "unreviewed": "Revisión crítica: no se pudo hacer",
+    }[review["decision"]]
+    with st.expander(title):
+        for number, step in enumerate(rounds, start=1):
+            mark = " · **es la que ves**" if number == chosen else ""
+            st.markdown(
+                f"**Ronda {number}** · {thousands(step['total_hours'])} horas · "
+                f"{DECISIONS[step['decision']]}{mark}"
+            )
+            for issue in step["issues"] or []:
+                st.caption(f"{issue['field']}: {issue['problem']}")
+
+
 def progress_note(progress: dict[str, int]) -> str:
     """Lo que dice la página mientras el modelo escribe: {"attempt": 1, "phases": 3}."""
+    if "round" in progress:
+        return f"Revisando la estimación (ronda {progress['round']})…"
     phases = progress["phases"]
     written = f"{phases} {'fase escrita' if phases == 1 else 'fases escritas'}"
     correcting = f"Corrigiendo la estimación (intento {progress['attempt']})"
@@ -147,7 +177,7 @@ def show_metrics(context: dict[str, Any], call: dict[str, Any] | None) -> None:
     cost = call["cost_usd"]
     st.metric(
         "Coste", "sin precio" if cost is None else usd(cost, 5),
-        help="El de la estimación y el de apuntar los datos del proyecto.",
+        help="El de la estimación, su revisión si la hubo y el de apuntar los datos del proyecto.",
     )  # fmt: skip
     if call["attempts"] > 1:
         st.caption(f"El modelo necesitó {call['attempts']} intentos; las cifras los suman todos.")
@@ -200,6 +230,8 @@ def show_turn(turn: dict[str, Any]) -> None:
             st.caption("Adjuntos: " + ", ".join(turn["files"]))
     st.markdown(turn["text"])
     show_notes(turn["call"])
+    if turn["call"]["review"]:
+        show_review(turn["call"]["review"])
 
 
 def summary_of(number: int, turn: dict[str, Any]) -> str:
@@ -322,6 +354,11 @@ with st.form("estimation_form"):
         format_func=api_client.TIERS.get,
         help="Cambia el vocabulario, no las horas. En automático se deduce de la conversación.",
     )
+    review = st.checkbox(
+        "Revisión crítica",
+        help="Un segundo modelo coteja la estimación con lo que pide el cliente y, si falta o "
+        "sobra algo, se vuelve a escribir. Tarda y cuesta más.",
+    )
     submitted = st.form_submit_button("Generar estimación", type="primary")
 
 if submitted:
@@ -339,6 +376,7 @@ if submitted:
         [(file.name, file.getvalue()) for file in files],
         lambda progress: status.caption(progress_note(progress)),
         tier=tier,
+        review="true" if review else "",
         **choices,
     )
     state.error = None

@@ -32,7 +32,7 @@ log = structlog.get_logger()
 
 PROMPTS_DIR = Path(__file__).parent
 ESTIMATION, PROJECT_FACTS = "estimation", "project_facts"
-CONVERSATION_SUMMARY = "conversation_summary"
+CONVERSATION_SUMMARY, CRITIC = "conversation_summary", "critic"
 DEFAULT_VERSION = "v1"
 ROLES = ("system", "user")
 _EXAMPLES = TypeAdapter(list[Example])

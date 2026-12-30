@@ -26,6 +26,7 @@ from app.config import get_settings
 from app.main import app
 from app.schemas.estimation import EstimationRequest
 from app.schemas.result import Estimation
+from app.schemas.review import Audit
 from app.services import budget, cache, llm_service, semantic_cache
 from app.services.llm_wrapper import Completion
 from app.services.summary import Summary
@@ -112,17 +113,21 @@ def model(monkeypatch):
     Una respuesta es un texto, una función del prompt al texto o una excepción que
     corta el streaming a medias. `calls` guarda lo que recibió cada llamada. Las
     preguntas sobre los hechos de un proyecto se responden con `facts` y se guardan en
-    `fact_calls`.
+    `fact_calls`; los resúmenes, con `summaries` y en `summary_calls`; y los cotejos
+    del crítico, con `audits` y en `critic_calls`.
     """
     state = SimpleNamespace(
         calls=[], answers=[DRAFT_JSON], fact_calls=[], facts=[json.dumps(FACTS)],
-        summary_calls=[], summaries=['{"summary": "Resumen de lo anterior."}'], tokens=(800, 90), finish_reason="stop", pieces=3
+        summary_calls=[], summaries=['{"summary": "Resumen de lo anterior."}'],
+        critic_calls=[], audits=['{"ruled_out": [], "requirements": [], "phases": []}'],
+        tokens=(800, 90), finish_reason="stop", pieces=3,
     )
 
     def fake_stream(model, system, messages, *, max_tokens, response_format=None, temperature=None):
         calls, answers = {
             ProjectUpdate: (state.fact_calls, state.facts),
             Summary: (state.summary_calls, state.summaries),
+            Audit: (state.critic_calls, state.audits),
         }.get(response_format, (state.calls, state.answers))
         answer = answers[min(len(calls), len(answers) - 1)]
         calls.append({"model": model, "system": system, "messages": messages})
