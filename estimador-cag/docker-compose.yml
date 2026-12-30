@@ -1,0 +1,21 @@
+# Redis for local development: the answer cache and the daily spend live here.
+# Start it with `docker compose up -d` and set REDIS_URL=redis://127.0.0.1:6379/0 in .env.
+# The API and the chat run on the host with uv; only Redis runs in Docker.
+
+services:
+  redis:
+    image: redis:8-alpine
+    container_name: estimador-redis
+    ports:
+      - "127.0.0.1:6379:6379"  # reachable from this machine only
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+    restart: unless-stopped
+
+volumes:
+  redis_data:

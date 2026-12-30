@@ -14,6 +14,7 @@ from app.context.examples import ESTIMATION_EXAMPLES
 from app.services import llm_service
 from app.services.evaluation import (
     evaluate_estimation_structure,
+    extract_tasks,
     parse_number,
     sum_task_hours,
 )
@@ -49,21 +50,19 @@ def _stub_completions(monkeypatch, *texts, finish_reason="stop"):
     calls = []
     answers = iter(texts)
 
-    async def fake_complete(
-        settings, model, system, user, *, max_tokens, thinking_budget=None
-    ):
+    async def fake_complete(model, system, messages, *, max_tokens, reasoning_effort=None):
         calls.append(
             {
                 "model": model,
                 "system": system,
-                "user": user,
+                "user": messages[-1]["content"],
                 "max_tokens": max_tokens,
-                "thinking_budget": thinking_budget,
+                "reasoning_effort": reasoning_effort,
             }
         )
         return Completion(next(answers), finish_reason, 800, 90)
 
-    monkeypatch.setattr(llm_service, "_complete", fake_complete)
+    monkeypatch.setattr(llm_service.llm_wrapper, "complete", fake_complete)
     return calls
 
 
@@ -85,6 +84,8 @@ def test_the_examples_format_is_valid():
             "has_team": True,
             "has_duration": True,
             "is_complete": True,
+            "has_total_cost": True,
+            "total_cost_matches_tasks": True,
         },
         "issues": [],
     }
@@ -107,6 +108,16 @@ def test_the_structured_format_is_valid_and_checks_the_costs():
         (BASIC.replace("**Duración estimada: ", "Plazo: "), "stop", ["has_duration"]),
         (BASIC, "length", ["is_complete"]),
         (BASIC, "max_tokens", ["is_complete"]),
+        (
+            BASIC.replace("Coste total: 8.850 EUR", "Coste total: 9.900 EUR"),
+            "stop",
+            ["total_cost_matches_tasks"],
+        ),
+        (
+            BASIC.replace("**Coste total: 8.850 EUR (sin IVA)**\n", ""),
+            "stop",
+            ["has_total_cost", "total_cost_matches_tasks"],
+        ),
         (
             STRUCTURED.replace("Total hours: 120", "Total hours: 150"),
             "stop",
@@ -157,6 +168,30 @@ def test_sum_task_hours_reads_both_formats():
     assert sum_task_hours("No puedo estimar esto.") is None
 
 
+def test_sum_task_hours_reads_bold_task_names_and_bold_hours():
+    estimation = (
+        "1. **Diseño UI/UX:** 40 horas  \n   - Prototipos\n"
+        "2. **Backend API**: 60 horas\n"
+        "3. Autenticación: **20 horas**\n"
+    )
+
+    assert sum_task_hours(estimation) == 120
+
+
+@pytest.mark.parametrize(
+    ("line", "cost"),
+    [
+        ("1. Backend API: 60 horas · 3.300 EUR", 3300),
+        ("1. **Backend API:** 60 horas (3.300 €)", 3300),
+        ("1. Backend API: 60 horas - EUR 3,300.00", 3300),
+        ("1. Backend API: 60 horas", None),
+        ("1. Backend API: 60 horas\n   - 2 endpoints por entidad", None),
+    ],
+)
+def test_numbered_tasks_carry_their_cost_when_it_is_on_the_line(line, cost):
+    assert extract_tasks(line) == [{"hours": 60, "cost": cost}]
+
+
 @pytest.mark.parametrize(
     ("text", "value"),
     [
@@ -192,18 +227,18 @@ def test_generation_returns_the_estimation_with_hours_totalled_in_code(monkeypat
     assert calls[0]["system"] == llm_service.build_system_prompt()
 
 
-def test_model_max_tokens_and_thinking_budget_reach_the_provider(monkeypatch):
+def test_model_max_tokens_and_reasoning_effort_reach_the_provider(monkeypatch):
     calls = _stub_completions(monkeypatch, BASIC)
 
     result = _generate(
         "Una reunión",
-        GenerationOptions(model="otro-modelo", max_tokens=2000, thinking_budget=1024),
+        GenerationOptions(model="otro-modelo", max_tokens=2000, reasoning_effort="high"),
     )
 
     assert result["model"] == "otro-modelo"
     assert calls[0]["model"] == "otro-modelo"
     assert calls[0]["max_tokens"] == 2000
-    assert calls[0]["thinking_budget"] == 1024
+    assert calls[0]["reasoning_effort"] == "high"
 
 
 def test_prompt_options_shape_the_system_prompt(monkeypatch):
@@ -223,15 +258,15 @@ def test_two_phase_preprocessing_extracts_the_requirements_first(monkeypatch):
 
     result = _generate(
         "Hola, qué tal el finde... queremos control de stock y roles.",
-        GenerationOptions(preprocessing="two_phase", thinking_budget=1024),
+        GenerationOptions(preprocessing="two_phase", reasoning_effort="high"),
     )
 
     assert len(calls) == 2
     assert calls[0]["system"] == llm_service.EXTRACTION_SYSTEM_PROMPT
     assert calls[0]["user"].startswith("Hola, qué tal el finde")
-    assert calls[0]["thinking_budget"] is None
+    assert calls[0]["reasoning_effort"] is None
     assert calls[1]["user"] == "- Control de stock\n- Roles"
-    assert calls[1]["thinking_budget"] == 1024
+    assert calls[1]["reasoning_effort"] == "high"
     assert llm_service.INLINE_CLEANING_BLOCK not in calls[1]["system"]
     assert result["extracted_requirements"] == "- Control de stock\n- Roles"
     assert (result["input_tokens"], result["output_tokens"]) == (1600, 180)

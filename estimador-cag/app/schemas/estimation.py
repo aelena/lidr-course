@@ -1,7 +1,14 @@
+from datetime import date
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 from app.context.examples import ExampleFormat
-from app.services.llm_service import DEFAULT_MAX_TOKENS, PreprocessingMode
+from app.services.llm_service import (
+    DEFAULT_MAX_TOKENS,
+    PreprocessingMode,
+    ReasoningEffort,
+)
 
 
 class EstimationRequest(BaseModel):
@@ -28,19 +35,22 @@ class EstimationRequest(BaseModel):
         description="Inject past estimations. Set to false to compare against no context.",
     )
     model: str | None = Field(
-        default=None, description="Model to use instead of LLM_MODEL."
+        default=None,
+        description=(
+            "Model to use instead of LLM_MODEL, as LiteLLM names it: 'gpt-4o', "
+            "'anthropic/claude-haiku-4-5'. A model chosen here has no fallback."
+        ),
     )
     max_tokens: int = Field(
         default=DEFAULT_MAX_TOKENS,
         ge=1,
         description="Maximum tokens the model may generate.",
     )
-    thinking_budget: int | None = Field(
+    reasoning_effort: ReasoningEffort | None = Field(
         default=None,
-        ge=1024,
         description=(
-            "Thinking tokens for Anthropic models that accept a budget, such as "
-            "claude-haiku-4-5. Ignored by OpenAI."
+            "How hard a reasoning model thinks before answering. A model that does "
+            "not reason ignores it."
         ),
     )
     evaluate: bool = Field(
@@ -54,6 +64,54 @@ class EstimationRequest(BaseModel):
         if not value.strip():
             raise ValueError("transcription must not be blank")
         return value
+
+
+class ConversationTurn(BaseModel):
+    role: Literal["user", "assistant"]
+    content: str = Field(min_length=1)
+
+
+class StreamEstimationRequest(EstimationRequest):
+    history: list[ConversationTurn] = Field(
+        default_factory=list,
+        description=(
+            "Earlier turns of the conversation, oldest first, so a client can "
+            "follow up on an estimation. Empty for a first transcription."
+        ),
+    )
+
+
+class ContextExample(BaseModel):
+    title: str
+    meeting_summary: str
+    estimation: str = Field(description="The past estimation as it is written in the prompt.")
+    total_hours: int
+    total_cost_eur: int
+
+
+class PromptContext(BaseModel):
+    """What every call sends to the model before the conversation."""
+
+    provider: str
+    model: str
+    system_prompt: str = Field(description="The whole system prompt, examples included.")
+    examples: list[ContextExample] = Field(
+        description="The past estimations injected into the system prompt."
+    )
+
+
+class Usage(BaseModel):
+    """The day's spend of the service against its daily budget."""
+
+    day: date = Field(description="The UTC day the spend belongs to.")
+    spent_usd: float = Field(description="Cost of the calls made so far today.")
+    budget_usd: float | None = Field(description="DAILY_BUDGET_USD; null when there is no budget.")
+    budget_action: Literal["block", "warn"] = Field(
+        description="What happens once the budget is reached: reject the calls or only log."
+    )
+    remaining_usd: float | None = Field(
+        description="What is left of the budget, never below zero; null when there is no budget."
+    )
 
 
 class EstimationValidation(BaseModel):
@@ -77,6 +135,20 @@ class EstimationResponse(BaseModel):
     input_tokens: int
     output_tokens: int
     latency_ms: int = Field(description="Time spent calling the model.")
+    cost_usd: float | None = Field(
+        default=None,
+        description=(
+            "Cost of the request in USD, from its tokens and the price table; "
+            "null when the model is not in the table."
+        ),
+    )
+    cache_hit: bool = Field(
+        default=False,
+        description=(
+            "The estimation was served from the cache: no model was called, so the "
+            "request has no tokens and no cost."
+        ),
+    )
     extracted_requirements: str | None = Field(
         default=None,
         description="Requirements list from the first call of 'two_phase' preprocessing.",

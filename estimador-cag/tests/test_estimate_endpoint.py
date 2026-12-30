@@ -2,7 +2,7 @@ import pytest
 
 from app.context.examples import ESTIMATION_EXAMPLES
 from app.routers import estimations
-from app.services.llm_service import GenerationOptions, LLMServiceError
+from app.services.llm_service import GenerationOptions, LLMServiceError, build_system_prompt
 
 URL = "/api/v1/estimate"
 EXAMPLE = ESTIMATION_EXAMPLES[0]
@@ -15,6 +15,8 @@ RESULT = {
     "input_tokens": 900,
     "output_tokens": 120,
     "latency_ms": 850,
+    "cost_usd": 0.000207,
+    "cache_hit": False,
     "extracted_requirements": None,
 }
 
@@ -53,7 +55,7 @@ def test_passes_the_generation_options_to_the_service(client, generated):
             "use_examples": False,
             "model": "gpt-4o",
             "max_tokens": 2000,
-            "thinking_budget": 1024,
+            "reasoning_effort": "high",
         },
     )
 
@@ -64,7 +66,7 @@ def test_passes_the_generation_options_to_the_service(client, generated):
         use_examples=False,
         model="gpt-4o",
         max_tokens=2000,
-        thinking_budget=1024,
+        reasoning_effort="high",
     )
 
 
@@ -88,7 +90,7 @@ def test_includes_the_validation_when_asked(client, generated):
         {"transcription": "ok", "example_format": "yaml"},
         {"transcription": "ok", "num_examples": -1},
         {"transcription": "ok", "max_tokens": 0},
-        {"transcription": "ok", "thinking_budget": 100},
+        {"transcription": "ok", "reasoning_effort": "extreme"},
     ],
 )
 def test_rejects_invalid_requests(client, generated, body):
@@ -96,7 +98,7 @@ def test_rejects_invalid_requests(client, generated, body):
     assert generated == {}
 
 
-def test_maps_service_failure_to_500(client, monkeypatch):
+def test_a_provider_failure_is_a_502_problem(client, monkeypatch):
     async def failing_generate(transcription, options):
         raise LLMServiceError("provider down")
 
@@ -104,9 +106,31 @@ def test_maps_service_failure_to_500(client, monkeypatch):
 
     response = client.post(URL, json={"transcription": "Una reunión"})
 
-    assert response.status_code == 500
-    assert response.json() == {"detail": "provider down"}
+    assert response.status_code == 502
+    assert response.headers["content-type"] == "application/problem+json"
+    assert response.json() == {
+        "type": "urn:estimador-cag:problem:llm-provider-error",
+        "title": "The LLM provider could not generate the estimation",
+        "status": 502,
+        "detail": "provider down",
+        "instance": URL,
+    }
 
 
 def test_only_accepts_post(client):
     assert client.get(URL).status_code == 405
+
+
+def test_context_shows_the_default_system_prompt_and_its_examples(client):
+    response = client.get("/api/v1/context")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert (body["provider"], body["model"]) == ("openai", "gpt-4o-mini")
+    assert body["system_prompt"] == build_system_prompt()
+    assert [example["estimation"] for example in body["examples"]] == [
+        example["estimation"] for example in ESTIMATION_EXAMPLES[:3]
+    ]
+    assert body["examples"][0]["total_hours"] == 175
+    assert body["examples"][0]["total_cost_eur"] == 8850
+    assert all(example["estimation"] in body["system_prompt"] for example in body["examples"])

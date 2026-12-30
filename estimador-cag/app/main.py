@@ -4,6 +4,7 @@ import structlog
 from fastapi import FastAPI
 
 from app.config import configure_logging, get_settings
+from app.problems import install_problem_handlers
 from app.routers import estimations
 
 
@@ -18,6 +19,8 @@ async def lifespan(app: FastAPI):
         environment=settings.app_env,
         provider=settings.llm_provider,
         model=settings.llm_model,
+        fallback_model=settings.llm_fallback_model,
+        redis=settings.redis_url is not None,
     )
     yield
     log.info("application_shutdown")
@@ -31,6 +34,7 @@ app = FastAPI(
     redoc_url="/redoc",
     lifespan=lifespan,
 )
+install_problem_handlers(app)
 app.include_router(estimations.router)
 
 
