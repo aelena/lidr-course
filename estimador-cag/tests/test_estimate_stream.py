@@ -1,4 +1,4 @@
-"""POST /estimate/stream: the same request, answered as Server-Sent Events."""
+"""POST /estimate/stream: la misma petición, respondida como Server-Sent Events."""
 
 import json
 
@@ -13,7 +13,7 @@ URL = "/api/v1/estimate/stream"
 
 
 def events(response) -> list[tuple[str, object]]:
-    """The (event, decoded data) pairs of an SSE response."""
+    """Los pares (evento, datos decodificados) de una respuesta SSE."""
     blocks = response.text.replace("\r\n", "\n").split("\n\n")
     fields = (
         dict(line.split(": ", 1) for line in block.splitlines() if ": " in line and line[0] != ":")
@@ -57,7 +57,7 @@ def test_streams_the_progress_the_estimation_and_its_metrics(client, model):
 
 
 def test_progress_never_carries_text_the_model_wrote(client, model):
-    """Nothing has been checked yet, so only figures are shown."""
+    """Todavía no se ha comprobado nada, así que solo se enseñan cifras."""
     progress = [data for event, data in events(client.post(URL, json=BODY)) if event == "progress"]
 
     assert all(set(data) == {"attempt", "phases"} for data in progress)
@@ -86,7 +86,7 @@ def test_a_provider_failure_becomes_an_error_event(client, model):
 
     response = client.post(URL, json=BODY)
 
-    assert response.status_code == 200  # the stream had already started
+    assert response.status_code == 200  # el streaming ya había empezado
     *progress, (last, problem) = events(response)
     assert {event for event, _ in progress} == {"progress"}
     assert last == "error"

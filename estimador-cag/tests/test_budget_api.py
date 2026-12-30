@@ -1,4 +1,4 @@
-"""Cost and daily budget as a client of the API sees them; the provider is a double."""
+"""El coste y el presupuesto diario como los ve un cliente de la API; el proveedor es un doble."""
 
 import json
 
@@ -10,18 +10,18 @@ from app.services import budget
 from tests.conftest import BODY
 
 ESTIMATE, STREAM, USAGE = "/api/v1/estimate", "/api/v1/estimate/stream", "/api/v1/usage"
-CALL_COST = 0.000174  # 800 input and 90 output tokens of gpt-4o-mini
+CALL_COST = 0.000174  # 800 tokens de entrada y 90 de salida de gpt-4o-mini
 
 
 @pytest.fixture
 def provider_calls(model) -> list[dict]:
-    """The calls that reach the provider."""
+    """Las llamadas que llegan al proveedor."""
     return model.calls
 
 
 @pytest.fixture
 def spent_budget(spending, monkeypatch) -> dict:
-    """A budget of 1 USD that is already spent; returns the problem the API reports."""
+    """Un presupuesto de 1 USD ya gastado; devuelve el problema del que informa la API."""
     monkeypatch.setattr(spending, "daily_budget_usd", 1.0)
     monkeypatch.setattr(problems, "seconds_until_reset", lambda: 3600)
     budget.record_spend(1.25)
@@ -47,7 +47,7 @@ def _events(response) -> list[tuple[str, object]]:
     return events
 
 
-# --- cost per call -----------------------------------------------------------
+# --- el coste por llamada ----------------------------------------------------
 
 
 def test_the_estimate_response_carries_the_cost_of_the_call(client, provider_calls):
@@ -115,7 +115,7 @@ def test_the_thresholds_cannot_be_set_in_a_request(client, provider_calls, spent
     assert response.status_code == 429
 
 
-# --- the budget, blocking ----------------------------------------------------
+# --- el presupuesto, cuando bloquea ------------------------------------------
 
 
 def test_a_spent_budget_is_a_429_problem_that_says_when_to_retry(
@@ -166,7 +166,7 @@ def test_the_retry_after_header_counts_the_seconds_to_utc_midnight(client, spend
     assert 1 <= retry_after <= 86400
 
 
-# --- configuration -----------------------------------------------------------
+# --- la configuración --------------------------------------------------------
 
 
 def _settings(monkeypatch, **environment: str) -> Settings:

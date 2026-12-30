@@ -1,10 +1,10 @@
 # Estimador CAG
 
 <!-- badges-start -->
-[![Tests](https://img.shields.io/github/actions/workflow/status/aelena/lidr-course/tests.yml?style=flat&logo=github&label=tests)](https://github.com/aelena/lidr-course/actions/workflows/tests.yml) [![Unit tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Faelena%2Flidr-course%2Festimador-sesion04%2Festimador-cag%2Fbadges%2Ftests.json&style=flat&logo=pytest&logoColor=white)](tests/) [![Version](https://img.shields.io/badge/version-0.1.0-blue?style=flat)](https://github.com/aelena/lidr-course/blob/estimador-cag/estimador-cag/pyproject.toml) [![Python](https://img.shields.io/badge/python-3.14+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/fastapi-0.165+-009688?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![Tested with pytest](https://img.shields.io/badge/tested%20with-pytest-0A9EDC?style=flat&logo=pytest&logoColor=white)](https://docs.pytest.org/)
+[![Tests](https://img.shields.io/github/actions/workflow/status/aelena/lidr-course/tests.yml?style=flat&logo=github&label=tests)](https://github.com/aelena/lidr-course/actions/workflows/tests.yml) [![Unit tests](https://img.shields.io/endpoint?url=https%3A%2F%2Fraw.githubusercontent.com%2Faelena%2Flidr-course%2Festimador-sesion05%2Festimador-cag%2Fbadges%2Ftests.json&style=flat&logo=pytest&logoColor=white)](tests/) [![Version](https://img.shields.io/badge/version-0.1.0-blue?style=flat)](https://github.com/aelena/lidr-course/blob/estimador-cag/estimador-cag/pyproject.toml) [![Python](https://img.shields.io/badge/python-3.14+-3776AB?style=flat&logo=python&logoColor=white)](https://www.python.org/) [![FastAPI](https://img.shields.io/badge/fastapi-0.165+-009688?style=flat&logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/) [![Tested with pytest](https://img.shields.io/badge/tested%20with-pytest-0A9EDC?style=flat&logo=pytest&logoColor=white)](https://docs.pytest.org/)
 <!-- badges-end -->
 
-Servicio que genera estimaciones de proyectos de software a partir de la descripción de un proyecto y tres opciones cerradas: tipo de proyecto, nivel de detalle y formato de salida. Es una API HTTP con un formulario en el navegador que la consume.
+Servicio que genera estimaciones de proyectos de software a partir de la descripción de un proyecto y tres opciones cerradas: tipo de proyecto, nivel de detalle y formato de salida. La estimación se afina conversando: cada mensaje o documento nuevo cambia el proyecto, y el servicio recuerda de qué se está hablando. Es una API HTTP con una página en el navegador que la consume.
 
 El usuario describe el proyecto; el prompt lo escribe el servicio. Vive en plantillas Jinja2 versionadas, fuera del código, y se renderiza con los campos tipados de la petición.
 
@@ -12,7 +12,11 @@ Usa **CAG (Cache-Augmented Generation)**: las estimaciones anteriores de la empr
 
 ## Características
 
-- Formulario en Streamlit, cliente HTTP de la API: descripción del proyecto, tipo, nivel de detalle y formato de salida. Mientras el modelo escribe se ve por qué fase va; la estimación aparece cuando está validada.
+- Página en Streamlit, cliente HTTP de la API: mensaje, documentos, tipo de proyecto, nivel de detalle y formato de salida, con la memoria del proyecto siempre a la vista. Mientras el modelo escribe se ve por qué fase va; la estimación aparece cuando está validada.
+- Conversaciones: cada mensaje añade, cambia o corrige el proyecto y se estima como queda. El historial es una ventana de los últimos turnos; los hechos del proyecto (nombre, equipo, tecnologías, alcance) se guardan aparte y no se olvidan. De los turnos que salen de la ventana quedan sus compromisos, literales, y un resumen.
+- Estimación escrita para quien la va a leer (dirección, gestión del proyecto o equipo técnico), que se deduce de la conversación y se explica en la página.
+- Revisión crítica opcional (Actor-Critic-Boss): un segundo modelo coteja la estimación con lo que se pidió y el servicio decide si se acepta, se reescribe o se entrega con reservas.
+- Adjuntos en PDF y Word, leídos en el servicio o enviados a la Files API del proveedor, según la configuración.
 - Contrato tipado con Pydantic: la petición es una descripción acotada y tres enums; cualquier otra cosa se rechaza con un `422` antes de llegar al modelo.
 - Salida estructurada: el modelo rellena un JSON con horas y perfiles, y el servicio calcula costes y totales y escribe el texto. El modelo no suma, así que no puede sumar mal. Una respuesta que no cumple el contrato se le devuelve con la lista de lo que falla.
 - Guardrails: se rechaza lo que intenta dar órdenes al modelo y lo que marca la moderación, se ocultan los datos personales antes de que salgan del servicio y se revisa que la respuesta sea la que se pidió.
@@ -46,12 +50,15 @@ flowchart TB
     subgraph FASE2["FASE 2 · Inferencia — dinámico, una vez por petición"]
         direction LR
         U["<b>⑤ Petición del usuario</b><br/><i>app/schemas/estimation.py</i><br/>EstimationRequest<br/>description<br/><i>+ project_type, detail_level,<br/>output_format</i>"]
-        M["<b>⑥ llm_wrapper.stream()</b><br/><i>app/services/llm_wrapper.py</i><br/>messages = [<br/>role: system → content: ⟨ cache ⟩<br/>role: user → content: ⟨ user.j2 ⟩<br/>]"]
+        M["<b>⑥ llm_wrapper.stream()</b><br/><i>app/services/llm_wrapper.py</i><br/>messages = [<br/>role: system → ⟨ cache ⟩ + hechos<br/>…turnos anteriores…<br/>role: user → ⟨ user.j2 ⟩ + documentos<br/>]"]
         L["<b>⑦ Llamada al modelo</b><br/><i>LiteLLM → proveedor</i><br/>LLM_MODEL y, si falla,<br/>LLM_FALLBACK_MODEL<br/><i>solo si la pregunta<br/>no está en Redis</i>"]
         R["<b>⑧ Respuesta</b><br/>JSON validado → EstimationResponse<br/><i>estimation · text · métricas</i>"]
+        K["<b>⑨ Session</b> · solo en una conversación<br/><i>app/sessions.py</i><br/>historial · hechos del proyecto · documentos"]
         U --> M
         M --> L
         L --> R
+        R -- "el turno y los hechos<br/>que ha cambiado" --> K
+        K -. "en el turno siguiente" .-> M
     end
     C -. "reutilizado en cada llamada" .-> M
     U -. "las tres opciones eligen<br/>los bloques de ④" .-> A
@@ -66,32 +73,37 @@ flowchart TB
     class E ejemplos
     class A assembler
     class C,M cache
+    classDef sesion stroke:#84cc16,stroke-width:3px
     class U peticion
     class L,R respuesta
+    class K sesion
 ```
 
-El mensaje de sistema no contiene la descripción del proyecto: solo cambia con `project_type`, `detail_level` y `output_format`, así que hay 36 variantes y cada una se repite en todas las peticiones con las mismas opciones.
+El mensaje de sistema no contiene la descripción del proyecto: solo cambia con `project_type`, `detail_level` y `output_format`, así que hay 36 variantes por versión y cada una se repite en todas las peticiones con las mismas opciones. En una conversación se le añaden al final las reglas de la conversación y los hechos del proyecto: lo anterior sigue siendo el mismo prefijo.
 
 Que el proveedor cobre menos por ese prefijo depende de su tamaño: OpenAI cachea la entrada a partir de 1024 tokens, y el mensaje de sistema de `v1` ronda los 2300. Con Anthropic habría que marcar además el bloque con `cache_control`, cosa que el servicio no hace.
 
 ### Cómo viaja una petición
 
-Ciclo de vida de `POST /api/v1/estimate`:
+Ciclo de vida de `POST /api/v1/estimate` y, por el camino de la izquierda, de un turno de conversación:
 
 ```mermaid
 flowchart TB
-    CLIENT["<b>CLIENT</b> · formulario, curl, Swagger<br/>POST /api/v1/estimate<br/>{ description, project_type, detail_level, output_format }"]
+    CLIENT["<b>CLIENT</b> · formulario, curl, Swagger<br/>POST /api/v1/estimate · JSON<br/>{ description, project_type, detail_level, output_format }<br/>POST /api/v1/sessions/{id}/estimate · multipart<br/>transcript, attachments y las mismas opciones"]
 
     subgraph API["API LAYER"]
         direction LR
+        SESSIONS["<i>app/routers/sessions.py</i><br/><b>create_session() · un turno</b><br/><i>formulario multipart · 404 si la sesión ha caducado</i>"]
         ROUTER["<i>app/routers/estimations.py</i><br/><b>create_estimation(request)</b><br/><i>valida el contrato · llama al servicio · build de la respuesta</i>"]
         SCHEMAS["<i>app/schemas/estimation.py</i><br/>EstimationRequest · 3 enums<br/>EstimationResponse<br/><i>app/schemas/result.py</i><br/>Estimation · tarifas"]
     end
 
     subgraph SERVICE["SERVICE LAYER"]
         direction LR
+        TURN["<i>app/services/conversation.py</i><br/><b>estimate_turn() · stream_turn() · learn()</b><br/><i>reúne lo recordado · estima · revisa, si se pide · apunta los hechos · resume</i>"]
+        FILES["<i>app/attachments.py</i><br/><b>read_attachment()</b><br/><i>PDF y Word → texto, o subida al proveedor</i>"]
         LLM["<i>app/services/llm_service.py</i><br/><b>generate_estimation() · stream_estimation()</b><br/><i>prompt · cache · llamada · validación y correcciones · métricas</i>"]
-        WRAPPER["<i>app/services/llm_wrapper.py</i><br/><b>stream()</b><br/><i>única puerta a los modelos: salida JSON · reintentos · timeout · modelo de respaldo · log llm_call</i>"]
+        WRAPPER["<i>app/services/llm_wrapper.py</i><br/><b>stream() · complete() · upload_file()</b><br/><i>única puerta a los modelos: salida JSON · reintentos · timeout · modelo de respaldo · log llm_call</i>"]
         BUDGET["<i>app/services/budget.py</i><br/><b>check_budget() · record_spend()</b><br/><i>gasto del día y presupuesto diario</i>"]
         GUARDS["<i>app/guardrails/</i><br/><b>screen() · moderate() · review()</b><br/><i>lo que entra y lo que sale</i>"]
         RENDER["<i>app/render.py</i><br/><b>render(estimation, request)</b><br/><i>datos → Markdown en el formato pedido</i>"]
@@ -99,13 +111,23 @@ flowchart TB
 
     subgraph PROMPTS["PROMPTS"]
         LOADER["<i>app/prompts/loader.py</i><br/><b>render_estimation_prompt(request, version)</b><br/><i>→ (system, user) · log prompt_rendered</i>"]
-        TEMPLATES["<i>app/prompts/estimation/v1/</i><br/>system.j2 ← examples.j2 ← examples.json<br/>user.j2"]
+        TEMPLATES["<i>app/prompts/estimation/v1/</i><br/>system.j2 ← examples.j2 ← examples.json<br/>system.j2 ← conversation.j2<br/>user.j2<br/><i>app/prompts/project_facts/v1/</i>"]
     end
 
+    MEMORY[("<b>SESSION</b> · en el proceso<br/><i>app/sessions.py</i><br/>historial · project_metadata · documentos<br/><i>caduca con SESSION_TTL_SECONDS</i>")]
     EXTERNAL["<b>EXTERNAL · LiteLLM → OpenAI / Anthropic / …</b><br/>LLM_MODEL<br/>LLM_FALLBACK_MODEL si el principal falla<br/><i>coste · latencia</i>"]
     REDIS[("<b>REDIS</b> · opcional<br/><i>app/services/cache.py · semantic_cache.py</i><br/>estimation:⟨hash⟩ → respuesta<br/>semantic:⟨hash⟩ → vectores y respuestas<br/>spend:⟨día⟩ → gasto")]
 
+    CLIENT --> SESSIONS
     CLIENT --> ROUTER
+    SESSIONS -. valida con .- SCHEMAS
+    SESSIONS --> TURN
+    TURN --> FILES
+    TURN --> GUARDS
+    TURN <--> MEMORY
+    TURN -- "system + historial + mensaje" --> LLM
+    TURN -- "¿qué hechos han cambiado?" --> WRAPPER
+    TURN --> LOADER
     ROUTER -. valida con .- SCHEMAS
     ROUTER --> LLM
     LLM -- "① renderiza" --> LOADER
@@ -123,11 +145,39 @@ flowchart TB
     classDef context stroke:#10b981,stroke-width:3px
     classDef external stroke:#ef4444,stroke-width:3px
     classDef store stroke:#22d3ee,stroke-width:3px
-    class ROUTER,SCHEMAS api
-    class LLM,WRAPPER,BUDGET,GUARDS,RENDER service
+    class ROUTER,SESSIONS,SCHEMAS api
+    class TURN,FILES,LLM,WRAPPER,BUDGET,GUARDS,RENDER service
     class LOADER,TEMPLATES context
     class EXTERNAL external
-    class REDIS store
+    class REDIS,MEMORY store
+```
+
+Un turno de una [conversación](#conversaciones) recorre ese mismo camino, con dos paradas más: antes, se leen los adjuntos y se reúne lo que la sesión recuerda; después, se apuntan los hechos que han cambiado.
+
+```mermaid
+sequenceDiagram
+    participant C as Cliente
+    participant R as routers/sessions.py
+    participant T as services/conversation.py
+    participant A as attachments.py
+    participant S as Session
+    participant L as services/llm_service.py
+    participant M as Modelo
+    C->>R: POST /sessions/{id}/estimate (multipart)
+    R->>T: mensaje + archivos
+    T->>T: screen: inyección, datos personales
+    T->>A: PDF / Word
+    A-->>T: texto limpio (o file_id, en modo upload)
+    S-->>T: historial, hechos y documentos
+    T->>L: system + historial + mensaje
+    L->>M: ¿en cache? si no, estimar y corregir
+    M-->>L: JSON
+    L-->>T: estimación validada
+    T-->>C: texto (en streaming, ya se puede leer)
+    T->>M: ¿qué hechos ha cambiado este turno?
+    M-->>T: cambios
+    T->>S: añade el turno, los documentos y los hechos
+    T-->>C: estado de la conversación
 ```
 
 ## Requisitos
@@ -169,6 +219,15 @@ cp .env.example .env
 | `SEMANTIC_CACHE` | `on`, `observe` (solo apunta en el log lo que habría servido) u `off`. Necesita `REDIS_URL`. Ver [Cache semántica](#cache-semántica) | `on` |
 | `SEMANTIC_CACHE_THRESHOLD` | Similitud, de 0 a 1, a partir de la cual se comprueba si dos descripciones son el mismo proyecto | `0.80` |
 | `EMBEDDING_MODEL` | Modelo que calcula los vectores. Usa la clave de su proveedor; sin ella no hay cache semántica | `text-embedding-3-small` |
+| `MAX_TURNS` | Turnos de una conversación (mensaje y respuesta) que viajan en cada llamada. Ver [Conversaciones](#conversaciones) | `6` |
+| `SESSION_TTL_SECONDS` | Segundos que se guarda una conversación que nadie usa | `7200` (dos horas) |
+| `MEMORY_MODEL` | Modelo que extrae los hechos del proyecto después de cada turno y resume los que salen de la ventana | Sin valor: `LLM_MODEL` |
+| `CRITIC_MODEL` | Modelo que coteja la estimación con lo pedido cuando se pide una revisión. Ver [Revisión crítica](#revisión-crítica) | Sin valor: `LLM_MODEL` |
+| `MAX_REVIEW_ROUNDS` | Borradores que se escriben como mucho en una revisión, de 1 a 5 | `3` |
+| `ATTACHMENT_MODE` | `extract` (lee aquí el PDF o el Word y envía su texto) o `upload` (sube el PDF a la Files API del proveedor). Ver [Adjuntos](#adjuntos) | `extract` |
+| `MAX_ATTACHMENTS` | Documentos que admite una conversación | `5` |
+| `MAX_ATTACHMENT_MB` | Tamaño máximo de cada archivo, en MB | `10` |
+| `MAX_ATTACHMENT_CHARS` | Caracteres que se leen de cada documento | `60000` |
 | `APP_ENV` | Entorno de ejecución | `development` |
 | `LOG_LEVEL` | Nivel de logging (`DEBUG`, `INFO`, `WARNING`, `ERROR`, `CRITICAL`) | `DEBUG` |
 | `DAILY_BUDGET_USD` | Presupuesto diario en USD para todo el servicio. Ver [Coste y presupuesto diario](#coste-y-presupuesto-diario) | Sin valor: no hay presupuesto |
@@ -191,7 +250,7 @@ El estimador son dos procesos: la API, que renderiza el prompt y llama al LLM, y
 ```mermaid
 flowchart LR
     B["Navegador"] --> S["<b>Formulario</b><br/>streamlit_app.py · ui/api_client.py<br/><i>sin API key, no escribe el prompt<br/>ni llama al LLM</i>"]
-    S -- "HTTP · SSE<br/>POST /api/v1/estimate/stream<br/>GET /api/v1/context<br/>GET /api/v1/usage" --> A["<b>API</b><br/>FastAPI · app/<br/><i>contrato tipado, plantillas del prompt,<br/>API key</i>"]
+    S -- "HTTP · SSE<br/>POST /api/v1/sessions<br/>POST …/estimate/stream · multipart<br/>GET /api/v1/context<br/>GET /api/v1/usage" --> A["<b>API</b><br/>FastAPI · app/<br/><i>contrato tipado, plantillas del prompt,<br/>conversaciones, API key</i>"]
     C["curl · Swagger · otros clientes"] --> A
     A -- "LiteLLM" --> L["OpenAI / Anthropic / …"]
     A -. "opcional" .-> R[("Redis<br/><i>cache de respuestas<br/>gasto del día</i>")]
@@ -216,25 +275,30 @@ docker compose up -d
 
 ### Formulario
 
-![Se envía el formulario, la página cuenta las fases que el modelo lleva escritas y aparece la estimación como una tabla, con las métricas de la llamada en el panel lateral](docs/capturas/estimacion.gif)
+![Una conversación de tres turnos: se describe la app, se adjunta la especificación en PDF y se quitan los pagos. En el panel lateral, la memoria del proyecto gana el nombre y las tecnologías del documento y pierde Stripe](docs/capturas/conversacion.gif)
 
-Grabado por los [tests en el navegador](#tests-en-el-navegador), con un modelo simulado.
+Grabado por los [tests en el navegador](#tests-en-el-navegador), con un modelo simulado. También [en vídeo](docs/capturas/conversacion.mp4), con más definición.
 
-El formulario tiene los cuatro campos del contrato de la API y uno más para elegir la versión del prompt:
+Al abrir la página empieza una conversación. El primer mensaje cuenta el proyecto; los siguientes, lo que cambia. Debajo del formulario está la estimación del proyecto tal como queda, y más abajo, plegadas, las de los turnos anteriores con su total, para comparar.
 
 | Campo | Control | Opciones |
 |---|---|---|
-| Descripción del proyecto | Área de texto | Entre 20 y 2000 caracteres |
+| Transcripción o descripción del proyecto; después, "Qué cambia en el proyecto" | Área de texto | Entre 3 y 20.000 caracteres |
+| Documentos del proyecto | Selector de varios archivos | PDF y Word, hasta 10 MB cada uno. Valen para toda la conversación: no hay que volver a adjuntarlos |
 | Tipo de proyecto | Desplegable | Producto web (SaaS), App móvil, Herramienta interna, Pipeline de datos |
 | Nivel de detalle | Botones de opción | Resumen, Medio, Detallado |
 | Formato de salida | Botones de opción | Tabla de fases, Lista de partidas, Texto narrativo |
+| Para quién se escribe | Desplegable | Automática, Dirección, Gestión del proyecto, Equipo técnico, General |
+| Revisión crítica | Casilla | Coteja la estimación con lo pedido y la reescribe si hace falta. Tarda y cuesta más |
 | Versión del prompt | Desplegable | Las que informa la API (`v1`, `v2`); no forma parte del cuerpo de la petición, viaja en la query |
 
-Al pulsar "Generar estimación", el formulario construye un `EstimationRequest` y lo envía a `POST /api/v1/estimate/stream`. Mientras el modelo escribe, la página dice cuántas fases lleva (y si está corrigiendo una respuesta rechazada); el texto aparece de una vez, cuando la estimación ya está validada. La última estimación se guarda en `st.session_state`, así que sigue en pantalla mientras dure la sesión del navegador.
+Al pulsar "Generar estimación", la página envía el mensaje a `POST /api/v1/sessions/{session_id}/estimate/stream`. Mientras el modelo escribe, dice cuántas fases lleva (y si está corrigiendo una respuesta rechazada); el texto aparece de una vez, cuando la estimación ya está validada. Si algo falla, el formulario conserva lo escrito y los archivos, para corregirlo o reintentar.
 
-Ya no es un chat. Con un cuadro de texto libre, el usuario tenía que saber pedir: qué formato, cuánto detalle. Ahora elige entre opciones cerradas y el servicio escribe el prompt, de modo que dos usuarios que piden lo mismo reciben lo mismo, cada combinación se puede probar, y la cache acierta más porque las peticiones se parecen.
+Es una conversación, pero no un chat libre: el usuario escribe sobre el proyecto y elige cómo lo quiere entre opciones cerradas. El prompt lo sigue escribiendo el servicio.
 
-El formulario no importa nada de `app/`: solo conoce la API por HTTP (`ui/api_client.py`), donde están también los valores de cada opción. Un test comprueba que coinciden con los enums de la API. Si la API no está arrancada, la página lo dice y ofrece reintentar. Si la API devuelve un problema (una descripción demasiado corta, un fallo del proveedor, el presupuesto diario agotado), se muestra su título y su detalle.
+"Nueva conversación" empieza otra desde cero. El `session_id` vive en `st.session_state`, así que cada pestaña tiene la suya y recargar la página empieza otra. Si la API se ha reiniciado y ya no recuerda la conversación, la página lo dice, abre una nueva y deja en pantalla las estimaciones que había.
+
+La página no importa nada de `app/`: solo conoce la API por HTTP (`ui/api_client.py`), donde están también los valores de cada opción. Unos tests comprueban que coinciden con los de la API. Si la API no está arrancada, la página lo dice y ofrece reintentar. Si la API devuelve un problema (un adjunto ilegible, un fallo del proveedor, el presupuesto diario agotado), se muestra su título y su detalle.
 
 La dirección de la API se lee de `ESTIMATOR_API_BASE_URL`: variable de entorno o `.env`, después los [secretos de Streamlit](https://docs.streamlit.io/develop/concepts/connections/secrets-management), y por defecto `http://127.0.0.1:8000`.
 
@@ -244,12 +308,13 @@ La barra lateral (se pliega con la flecha de su esquina) muestra, sin permitir e
 
 | Sección | Contenido |
 |---|---|
-| Última llamada | Modelo y proveedor, versión del prompt, un aviso si la respuesta salió de la cache, tokens de entrada, tokens de salida, tiempo total, tiempo hasta el primer token y coste en USD. Llegan en el evento `done` del stream y se actualizan al terminar cada respuesta |
-| Gasto de hoy | Lo que la API lleva gastado en el día UTC y, si hay presupuesto diario, el presupuesto y una barra con la parte consumida. Lo informa `GET /api/v1/usage` y se actualiza al terminar cada respuesta |
-| System prompt | El mensaje de sistema que la API renderiza para las opciones de la última estimación (o para las opciones por defecto, antes de la primera). Lo informa `GET /api/v1/context` |
+| Memoria del proyecto | Lo que el servicio ha apuntado: nombre, equipo, tecnologías y alcance; para quién se escribe y por qué; los documentos adjuntos; cuántos turnos viajan todavía al modelo, y los compromisos y el resumen de los que ya no. Es el `project_metadata` de la API, y permite ver si el extractor se ha equivocado |
+| Última llamada | Modelo y proveedor, versión del prompt, un aviso si la respuesta salió de la cache, tokens de entrada, tokens de salida, tiempo total, tiempo hasta el primer token y coste en USD. Los tokens y los tiempos son los de la estimación; el coste incluye también la revisión, los hechos y el resumen |
+| Gasto de hoy | Lo que la API lleva gastado en el día UTC y, si hay presupuesto diario, el presupuesto y una barra con la parte consumida. Lo informa `GET /api/v1/usage` |
+| System prompt | El mensaje de sistema que recibirá el próximo mensaje con las últimas opciones; termina con la memoria del proyecto. Lo informa `GET /api/v1/context?session_id=` |
 | Ejemplos incluidos | Las estimaciones anteriores que viajan dentro del system prompt, cada una con su descripción, sus horas y su coste |
 
-El gasto de hoy no es el de la sesión del navegador: es el de la API entera, con las llamadas de cualquier cliente, así que "Nueva estimación" no lo pone a cero. Cuando el presupuesto está agotado, el panel lo avisa y dice si la API está rechazando las llamadas o solo dejando el aviso en su log.
+El gasto de hoy no es el de la conversación: es el de la API entera, con las llamadas de cualquier cliente. Cuando el presupuesto está agotado, el panel lo avisa y dice si la API está rechazando las llamadas o solo dejando el aviso en su log.
 
 ### Generar una estimación con la API
 
@@ -338,6 +403,216 @@ Qué cambia cada opción en el prompt:
 - `output_format` le dice al modelo cómo se va a leer lo que escribe (una celda, una partida, un párrafo) y elige el formato del `text` que monta el servicio.
 - `detail_level` decide cuánto se explica: `summary` limita las fases, `medium` pide una línea por fase y `detailed` pide los supuestos de cada fase y al menos tres riesgos con su mitigación.
 
+### Conversaciones
+
+Un proyecto rara vez se cuenta de una vez. El cliente lo describe, manda la especificación, quita una parte y añade otra. Una conversación estima **el proyecto tal como queda** después de cada mensaje.
+
+```bash
+SID=$(curl -s -X POST http://127.0.0.1:8000/api/v1/sessions | python -c "import json,sys; print(json.load(sys.stdin)['session_id'])")
+
+curl -X POST "http://127.0.0.1:8000/api/v1/sessions/$SID/estimate" \
+  --form-string "transcript=Una app en Flutter para que los socios de un club reserven pista y paguen con Stripe." \
+  -F "project_type=mobile_app"
+
+curl -X POST "http://127.0.0.1:8000/api/v1/sessions/$SID/estimate" \
+  --form-string "transcript=Os adjunto la especificacion." \
+  -F "attachments=@especificacion.pdf" -F "attachments=@requisitos.docx"
+```
+
+El cuerpo es `multipart/form-data`, porque lleva archivos:
+
+| Campo | Valores |
+|---|---|
+| `transcript` | Obligatorio. Lo que dice el cliente: el proyecto, o lo que cambia. Entre 3 y 20.000 caracteres: caben las notas de una reunión y también un "sin pagos" |
+| `attachments` | Opcional y repetible. PDF (`.pdf`) o Word (`.docx`). Ver [Adjuntos](#adjuntos) |
+| `project_type`, `detail_level`, `output_format` | Los mismos que en `/estimate`. Aquí tienen valor por defecto: `web_saas`, `medium`, `phases_table` |
+| `tier` | Opcional: `executive`, `pm`, `developer` o `default`. Si falta, se deduce. Ver [Para quién se escribe](#para-quién-se-escribe) |
+| `review` | Opcional, `false` por defecto: revisar la estimación antes de devolverla. Ver [Revisión crítica](#revisión-crítica) |
+
+La respuesta es la de `/estimate` más el estado de la conversación:
+
+```json
+{
+  "text": "## Estimación: Alcotán ...",
+  "estimation": { "title": "Alcotán", "total_hours": 355, "...": "..." },
+  "cost_usd": 0.0009237,
+  "session": {
+    "session_id": "5f0c…",
+    "turns": 2,
+    "turns_in_history": 2,
+    "max_turns": 6,
+    "project_metadata": {
+      "project_name": "Alcotán",
+      "assumed_team_size": 3,
+      "mentioned_technologies": ["Flutter", "Stripe", "SAP Business One", "Keycloak"],
+      "agreed_scope": "Una app para que los socios de un club de pádel reserven pista y paguen la cuota con Stripe…"
+    },
+    "documents": [
+      { "name": "especificacion.pdf", "route": "extract", "chars": 187, "truncated": false }
+    ]
+  },
+  "memory_updated": true
+}
+```
+
+#### Historial, memoria y documentos
+
+Una conversación guarda tres cosas, separadas porque envejecen de forma distinta (`app/sessions.py`):
+
+```mermaid
+flowchart LR
+    subgraph S["Session · en la memoria del proceso"]
+        direction TB
+        H["<b>Historial</b><br/>los últimos MAX_TURNS turnos,<br/>palabra por palabra<br/><i>de los que salen quedan<br/>sus anclas y un resumen</i>"]
+        P["<b>Memoria</b> · project_metadata<br/>nombre, equipo, tecnologías, alcance<br/><i>se reescribe en cada turno<br/>y no se olvida</i>"]
+        D["<b>Documentos</b><br/>el texto de los adjuntos<br/><i>uno por nombre:<br/>la última versión gana</i>"]
+    end
+    P -- "&lt;project_metadata&gt;" --> SY["<b>system</b><br/>instrucciones + ejemplos + hechos"]
+    H -- "user / assistant" --> ME["<b>messages</b>"]
+    D -- "--- attachment: spec.pdf ---" --> US["<b>user</b><br/>mensaje nuevo + documentos"]
+    SY --> M["Modelo"]
+    ME --> M
+    US --> M
+    M --> E["Estimación validada"]
+    E --> X["<b>Extractor</b><br/><i>¿qué hechos ha cambiado<br/>este turno?</i>"]
+    X -- "solo cambios" --> P
+    E -- "se añade el turno" --> H
+```
+
+- **El historial es lo que viaja en `messages`.** Crece con cada turno y se paga en cada llamada, así que tiene un límite: `MAX_TURNS` turnos (6), siendo un turno el mensaje y su respuesta. Al pasarse, sale el más antiguo, siempre entero. Es la estrategia por defecto razonable porque el coste queda acotado, no hace falta otro modelo y lo reciente suele ser lo que importa.
+- **La memoria es lo que se sabe del proyecto.** Es lo que la ventana sola perdería: el nombre que se dijo hace diez mensajes. Ocupa unas líneas, sobrevive a los turnos de los que salió y va al final del mensaje de sistema, para que todo lo anterior siga siendo un prefijo que el proveedor puede cachear.
+- **Los documentos van una vez por llamada.** Dentro del historial, un PDF viajaría repetido en cada turno y se olvidaría al salir de la ventana. En el historial solo queda su nombre.
+- **El mensaje de sistema no está en la ventana**, así que no se puede descartar: se vuelve a escribir en cada llamada con los hechos de ese momento.
+
+#### Lo que sale de la ventana
+
+La ventana sola olvida de golpe: un detalle que no sea ni un hecho de la memoria ni un documento se perdería al séptimo turno. Por eso un turno que sale deja dos cosas:
+
+```mermaid
+flowchart LR
+    T["Turno que sale<br/>de la ventana"] --> A{"¿Alguna frase<br/>compromete?<br/><i>puro: patrones</i>"}
+    A -- "sí: contrato firmado,<br/>presupuesto cerrado, RGPD…" --> K["<b>Anclas</b><br/>la frase, literal"]
+    T --> P["pendiente"]
+    P --> R["<b>Resumen acumulado</b><br/><i>impuro: lo escribe un modelo<br/>con el resumen anterior</i>"]
+    R -. "si falla, espera<br/>al próximo turno" .-> P
+    K -- "&lt;earlier_agreements&gt;" --> SY["system"]
+    R -- "&lt;earlier_summary&gt;" --> SY
+```
+
+- **Las anclas** (`app/anchors.py`) son las frases que no se pueden ni olvidar ni parafrasear: contratos firmados, alcance o presupuesto cerrados, fechas límite, normativa, confidencialidad. Se detectan con patrones, en español y en inglés, y no con un modelo: son la garantía de que algo no se pierde, así que no pueden depender de una llamada que quizá falle. Una negación las anula ("el alcance todavía no está cerrado"). Se ancla la frase y no el turno, porque viaja en todas las llamadas siguientes y un turno puede ser un acta de veinte mil caracteres.
+- **El resumen** (`app/services/summary.py`) recoge lo demás. Cada vez que sale un turno se funde con el resumen anterior en uno nuevo, de unas 180 palabras, así que hay un solo texto y no crece. Cuesta una llamada más por turno, con `MEMORY_MODEL`, a partir del séptimo; va incluida en `cost_usd` y ocurre después de enviar el texto. Si falla, vale el anterior y el turno se reintenta con el siguiente.
+- **Cuando dos fuentes se contradicen**, gana el último mensaje; después, la memoria, las anclas y, en último lugar, el resumen, que es el único texto que ha pasado por un modelo sin que nada lo compruebe palabra por palabra.
+
+Los dos aparecen en `session` como `agreements` y `summary`, y en la barra lateral de la página.
+
+**Todo vive en la memoria del proceso**, en un diccionario. Reiniciar la API olvida las conversaciones, y hay que ejecutarla con un solo *worker*. En esta fase una conversación es una sesión de trabajo y perderla cuesta unos mensajes. Una conversación sin usar caduca a los `SESSION_TTL_SECONDS` (dos horas) para que el diccionario no crezca sin fin. `SessionStore` es el único sitio que habría que cambiar para guardarlas en Redis.
+
+**Núcleo puro, borde impuro.** `Session` y lo que contiene son inmutables: un turno no modifica una conversación, produce la siguiente.
+
+```mermaid
+flowchart LR
+    A["<b>SessionStore.turn</b><br/><i>impuro: reserva y<br/>entrega una foto</i>"] --> B["Session<br/><i>antes</i>"]
+    B --> C["<b>modelo</b><br/><i>impuro: estima y<br/>extrae los hechos</i>"]
+    B --> D
+    C --> D["<b>advance</b><br/><i>puro: historial, documentos<br/>y memoria nuevos</i>"]
+    D --> E["Session<br/><i>después</i>"]
+    E --> F["<b>SessionStore.save</b><br/><i>impuro: el último efecto</i>"]
+```
+
+Las decisiones (`attach`, `grounded`, `advance`) son funciones de sus argumentos, sin modelo, log ni reloj, y se prueban sin dobles. Los efectos están en `learn`, `_turn` y `SessionStore`.
+
+**Un turno que falla no cambia nada**, porque guardar la conversación es lo último que hace. Si el proveedor cae o un adjunto no se puede leer, la conversación queda como estaba y se puede repetir el mensaje. Dos mensajes a la vez en la misma conversación tampoco se mezclan: el segundo recibe un `409`.
+
+**Las caches siguen funcionando.** La exacta, en cualquier turno, porque su clave incluye la conversación entera. La [semántica](#cache-semántica), solo en el primero y sin adjuntos: compara descripciones, y "sin pagos" no significa lo mismo tras otra conversación.
+
+#### Para quién se escribe
+
+El mismo trabajo se cuenta de otra forma a un comité de dirección, a quien lleva el proyecto y a quien lo va a programar. El tier (`app/tiers.py`) cambia el vocabulario y en qué se insiste, nunca las horas ni el nivel de detalle. Se deduce en cada turno, por orden:
+
+| Orden | Regla | Tier |
+|---|---|---|
+| 1 | La petición lo pide con el campo `tier` (`explicit`) | El que pida, solo en ese turno |
+| 2 | El cliente dice quién lee: "para el comité", "lo revisa el CTO", "para la jefa de proyecto" | `executive`, `developer`, `pm` |
+| 3 | Hay un acuerdo de confidencialidad o una normativa, en el mensaje o en la memoria | `executive` |
+| 4 | El mensaje usa dos términos técnicos distintos (Docker, Kafka…) | `developer` |
+| 5 | El equipo de la memoria es de una o dos personas | `pm` |
+| 6 | Nada de lo anterior: el del turno anterior (`inherited`) | El que hubiera |
+| 7 | Nada de nada | `default`: el prompt no dice nada del lector |
+
+Son reglas y no un modelo porque el resultado se tiene que poder explicar: `session.audience` dice el tier y la regla que lo decidió, y la página lo muestra. La regla 6 evita que un "sin pagos" devuelva el tono neutro a una conversación con un comité.
+
+#### Revisión crítica
+
+Con `review=true`, una estimación pasa por el patrón Actor-Critic-Boss antes de devolverse:
+
+```mermaid
+flowchart LR
+    A["<b>Actor</b><br/><i>answer_messages: el<br/>pipeline de siempre</i>"] -- "borrador" --> C["<b>Crítico</b><br/><i>app/services/critic.py<br/>lo coteja con lo pedido</i>"]
+    C -- "qué cubre cada petición,<br/>horas normales por fase" --> B{"<b>Boss</b><br/><i>app/boss.py · puro<br/>deduce los defectos y decide</i>"}
+    B -- "iterate: con sus defectos" --> A
+    B -- "accept" --> R["Se devuelve tal cual"]
+    B -- "synthesize:<br/>sin más rondas" --> S["El mejor borrador,<br/>con la mitad de confianza<br/>y los defectos en warnings"]
+```
+
+- **El crítico no juzga: coteja.** Apunta qué parte de la estimación cubre cada cosa que pidió el cliente, a qué responde cada fase y cuántas horas le parecen normales. Los defectos los deduce el código: trabajo que falta, trabajo que nadie pidió, horas a menos de la mitad o a más del doble de lo normal y una fase con más del 70 % del total.
+- **Por qué así.** La primera versión pedía al crítico una lista de defectos con su gravedad, y `gpt-4o-mini` encontraba uno serio en todas las estimaciones, también en las correctas: cada revisión habría agotado siempre las rondas. Medido sobre tres proyectos, con el defecto puesto a mano:
+
+  | Crítico | Falsas alarmas | Defectos detectados |
+  |---|---:|---:|
+  | Lista de defectos, `gpt-4o-mini` | 9 de 9 | 36 de 36 (los marca siempre) |
+  | Cotejo, `gpt-4o-mini` | 0 de 9 | 25 de 36 |
+  | Cotejo, `gpt-4o` | 0 de 6 | 22 de 24 |
+
+  Son pocas muestras: valen para elegir el diseño, no como tasa de acierto. Con `CRITIC_MODEL=gpt-4o` se detecta más, y solo el crítico pasa a costar lo de ese modelo.
+- **El boss no llama a ningún modelo**, así que el mismo cotejo lleva siempre a la misma decisión. Si se agotan las rondas (`MAX_REVIEW_ROUNDS`) devuelve el borrador con defectos menos graves, que no siempre es el último.
+- **Nada de lo rechazado se enseña ni se recuerda.** El texto se envía cuando el boss ha decidido, y en el historial entra solo la estimación final. En streaming, un evento `review` avisa de cada ronda.
+- **Si el crítico falla**, la estimación se devuelve con `review.decision` a `unreviewed`: no se hace pasar por revisada. Si lo que falla es un segundo borrador, vale el primero.
+
+La respuesta lleva en `review` la decisión, el borrador elegido y los defectos de cada ronda; la página lo muestra debajo de la estimación. Sin `review`, que es lo normal, no se paga ninguna llamada de más.
+
+![Una estimación revisada: el primer borrador volvió al actor con sus defectos y el segundo se aceptó](docs/capturas/05-revision.png)
+
+#### Cómo se extraen los hechos
+
+Después de cada respuesta, una segunda llamada al modelo (`learn`, en `app/services/conversation.py`) recibe la memoria, el mensaje, los documentos nuevos y la estimación, y contesta qué ha cambiado, como JSON con schema. Su prompt está en `app/prompts/project_facts/v1/`.
+
+**Por qué un modelo y no expresiones regulares.** Los hechos llegan en las palabras del cliente, en cualquier orden e idioma, y se corrigen después: "al final no habrá pagos, quitad Stripe" no tiene un patrón. El precio es una llamada por turno: alrededor de 1,7 s y 0,00018 USD con `gpt-4o-mini`, un 20 % de lo que cuesta el turno. Va incluido en `cost_usd` y en el gasto del día. En streaming el texto se envía antes, así que no retrasa la lectura. `MEMORY_MODEL` permite usar otro modelo.
+
+Un extractor se equivoca, y un hecho equivocado se arrastraría a todas las estimaciones siguientes. Por eso:
+
+- **Escribe cambios, no la memoria entera.** Un hecho que se le olvide repetir no se pierde. Y puede quitar tecnologías: si solo acumulase, Stripe seguiría ahí después de descartarlo.
+- **El nombre tiene que haberlo escrito alguien.** En las primeras pruebas tomaba como nombre la propia descripción ("App para que los socios de un club…") y no recogía después el de verdad. Ahora solo se acepta si aparece literalmente en el mensaje o en un documento y tiene como mucho seis palabras.
+- **Lo que extrae pasa por el guardrail de inyección**, porque acaba en el mensaje de sistema.
+- **Si falla, el turno sigue adelante** con los hechos que había, y `memory_updated` es `false`.
+
+#### Adjuntos
+
+`ATTACHMENT_MODE` elige entre dos caminos (`app/attachments.py`):
+
+| | `extract` (camino B, por defecto) | `upload` (camino A) |
+|---|---|---|
+| Qué hace | Lee el texto aquí, con `pypdf` y `python-docx` (tablas incluidas), y lo envía en el prompt entre `--- attachment: spec.pdf ---` y su cierre | Sube el PDF a la Files API del proveedor y lo referencia en el mensaje; el modelo lee las páginas |
+| Modelo | Cualquiera, y el de respaldo también sirve | Solo los del proveedor al que se subió; el respaldo de otro proveedor no se usa |
+| Datos personales | Se ocultan antes de salir del servicio | **El archivo sale tal cual** |
+| Escaneados y diagramas | No: un PDF sin texto se rechaza y se explica por qué | Sí, si el modelo da para ello |
+| Word | Sí | Se extrae igual que en `extract`: OpenAI solo admite PDF por esta vía |
+| Copia en el proveedor | Ninguna | Se borra sola a las 24 horas |
+
+**Por qué `extract` por defecto.** Los documentos de un cliente llevan nombres, teléfonos y cuentas, y este es el único camino en que se ocultan. Además no ata el servicio a un proveedor, se sabe exactamente qué ha leído el modelo, se puede probar sin red y deja el texto listo para trocearlo cuando llegue el RAG. `upload` tiene sentido cuando lo importante está en los dibujos o cuando los documentos llegan escaneados.
+
+Medido contra OpenAI en modo `upload`:
+
+| Documento | `gpt-4o-mini` | `gpt-4o` |
+|---|---:|---:|
+| PDF con texto: el requisito aparece en la estimación | 6 de 6 | — |
+| PDF escaneado: el requisito aparece en la estimación | **0 de 5** | 4 de 4 |
+
+`gpt-4o-mini` transcribe el escaneado si se le pide eso, pero al estimar lo pasa por alto sin decirlo: para escaneados hace falta `LLM_MODEL=gpt-4o`. También importa el orden: con el archivo delante del texto, el modelo lo cobra y no lo usa (0 de 6). El servicio lo pone detrás.
+
+**Un documento lo ha escrito un tercero**, así que pasa por los mismos [guardrails](#guardrails) que el mensaje, en los dos modos y también su nombre de archivo: si trae instrucciones para el modelo, la petición se rechaza. En un escaneado no hay texto que revisar, y ese control no existe.
+
+Límites, todos configurables: `MAX_ATTACHMENTS` documentos por conversación (5), `MAX_ATTACHMENT_MB` por archivo (10) y `MAX_ATTACHMENT_CHARS` por documento (60.000). Lo que pase de ahí no se lee, la respuesta lo dice (`truncated`) y al modelo también se le dice. Volver a adjuntar un archivo con el mismo nombre sustituye al anterior.
+
 ### Tarifas
 
 Los costes salen de estas tarifas en EUR por hora, sin IVA. El modelo asigna un perfil a cada fase y el servicio multiplica:
@@ -359,7 +634,11 @@ En Windows, Git Bash y PowerShell pueden enviar los acentos en una codificación
 |---|---|---|
 | `POST` | `/api/v1/estimate` | Genera la estimación del proyecto que describe la petición. Admite `?prompt_version=` |
 | `POST` | `/api/v1/estimate/stream` | Genera la estimación en streaming (Server-Sent Events). Admite `?prompt_version=` |
-| `GET` | `/api/v1/context` | System prompt y ejemplos que envía una petición con las opciones dadas en la query (`project_type`, `detail_level`, `output_format`, `prompt_version`; todas opcionales). Solo lectura, no llama al modelo |
+| `POST` | `/api/v1/sessions` | Empieza una conversación y devuelve su `session_id` |
+| `GET` | `/api/v1/sessions/{session_id}` | Lo que recuerda una conversación: hechos del proyecto, documentos y turnos. Solo lectura |
+| `POST` | `/api/v1/sessions/{session_id}/estimate` | Estima el proyecto tras un mensaje más, con adjuntos opcionales (`multipart/form-data`). Admite `?prompt_version=` |
+| `POST` | `/api/v1/sessions/{session_id}/estimate/stream` | El mismo turno en streaming, con los eventos de `/estimate/stream`; el `done` trae además `session` y `memory_updated` |
+| `GET` | `/api/v1/context` | System prompt y ejemplos que envía una petición con las opciones dadas en la query (`project_type`, `detail_level`, `output_format`, `prompt_version`; todas opcionales). Con `session_id`, el del próximo mensaje de esa conversación. Solo lectura, no llama al modelo |
 | `GET` | `/api/v1/usage` | Gasto del día (UTC), presupuesto diario y lo que queda de él (solo lectura) |
 | `GET` | `/health` | Estado del servicio, entorno, proveedor y modelo |
 | `GET` | `/docs` | Documentación Swagger |
@@ -385,6 +664,9 @@ Todos los errores de la API siguen [Problem Details (RFC 9457)](https://www.rfc-
 | Estado | `type` | Cuándo |
 |---|---|---|
 | `400` | `urn:estimador-cag:problem:guardrail-violation` | Un guardrail rechaza la petición. `reason` es `prompt_injection` o `moderation`, y `detail` trae el fragmento o las categorías |
+| `404` | `urn:estimador-cag:problem:session-not-found` | La conversación no existe: caducó, o se reinició la API. Hay que empezar otra |
+| `409` | `urn:estimador-cag:problem:session-busy` | Todavía se está contestando el mensaje anterior de la conversación |
+| `413`, `415`, `422` | `urn:estimador-cag:problem:attachment-rejected` | Un adjunto no se puede usar. `reason` es `too_large` (413), `unsupported` (415), `unreadable`, `no_text` o `too_many` (422) |
 | `422` | `urn:estimador-cag:problem:validation-error` | El cuerpo no es válido. `errors` lleva una entrada por campo, con un puntero JSON al campo (`/description`; `/query/output_format` si es un parámetro de la query) |
 | `429` | `urn:estimador-cag:problem:budget-exceeded` | El gasto del día ha alcanzado `DAILY_BUDGET_USD` y `BUDGET_ACTION` es `block`. `detail` trae lo gastado y el límite, y la cabecera `Retry-After`, los segundos que faltan para las 00:00 UTC |
 | `502` | `urn:estimador-cag:problem:llm-provider-error` | Fallan el modelo y, si lo hay, su respaldo, o el modelo no da una estimación válida tras `LLM_REPAIRS` correcciones. `detail` dice qué modelos se intentaron, o qué seguía fallando en la última respuesta |
@@ -430,7 +712,7 @@ Un cuerpo inválido devuelve `422` antes de empezar a transmitir.
 
 En Windows, usa `127.0.0.1` en lugar de `localhost` en los clientes: `localhost` prueba antes IPv6, donde uvicorn no escucha, y cada conexión tarda unos dos segundos más.
 
-El formulario consume este endpoint. Por debajo, el endpoint llama a `stream_estimation`, en `app/services/llm_service.py`, que también se puede usar directamente desde Python:
+El formulario consume el equivalente de las conversaciones, con los mismos eventos. Por debajo, el endpoint llama a `stream_estimation`, en `app/services/llm_service.py`, que también se puede usar directamente desde Python:
 
 ```python
 from app.schemas.estimation import EstimationRequest
@@ -480,7 +762,7 @@ Viven en `app/guardrails/` y vigilan los dos extremos de la llamada. Cada uno ti
 
 ```mermaid
 flowchart LR
-    Q["Petición"] --> I{"¿da órdenes<br/>al modelo?"}
+    Q["Petición<br/><i>mensaje y texto de los adjuntos</i>"] --> I{"¿da órdenes<br/>al modelo?"}
     I -- "sí" --> X["400"]
     I -- "no" --> P["Datos personales<br/>→ [email], [phone]…"]
     P --> C[("cache")]
@@ -520,7 +802,9 @@ Lo que el wrapper hace con cada llamada:
 flowchart LR
     S["llm_service<br/><i>prompt + conversación</i>"] --> P["<b>LLM_MODEL</b><br/>hasta LLM_RETRIES reintentos<br/>LLM_TIMEOUT_SECONDS por intento"]
     P -- "responde" --> OK["Completion<br/><i>texto · finish_reason · tokens · modelo que respondió</i>"]
-    P -- "sigue fallando" --> F["<b>LLM_FALLBACK_MODEL</b><br/>mismos reintentos y timeout"]
+    P -- "sigue fallando" --> A{"¿viajan archivos<br/>subidos y el respaldo es<br/>de otro proveedor?"}
+    A -- "sí: allí no existen" --> E
+    A -- "no" --> F["<b>LLM_FALLBACK_MODEL</b><br/>mismos reintentos y timeout"]
     F -- "responde" --> OK
     F -- "falla también" --> E["502 · llm-provider-error"]
     OK --> T["log <b>llm_call</b><br/><i>modelo · tokens · coste · latencia · fallback</i>"]
@@ -566,7 +850,7 @@ flowchart LR
 
 El `docker-compose.yml` arranca un Redis que solo escucha en esta máquina (`127.0.0.1:6379`) y guarda sus datos en un volumen. La API y el formulario siguen ejecutándose con `uv`, fuera de Docker.
 
-Las dos caches están comprobadas contra un Redis simulado en memoria (`fakeredis`), en los tests y con el modelo real. No se han medido todavía contra un Redis real.
+Las dos caches y el gasto del día están comprobados contra un Redis 8 real, además del simulado de los tests. Con la API en marcha y el modelo real: la segunda petición idéntica tarda centésimas de segundo en lugar de unos ocho segundos, las respuestas y el gasto siguen ahí después de reiniciar la API y también Redis, y con Redis parado la petición se atiende igual. Lo que se gasta mientras Redis está caído se cuenta en la memoria del proceso y no se suma después al de Redis.
 
 ### Cache semántica
 
@@ -576,9 +860,11 @@ La cache exacta falla en cuanto cambia una coma. La semántica reconoce la misma
 flowchart LR
     D["Descripción"] --> X{"¿coincidencia<br/>exacta?"}
     X -- "sí" --> H["Respuesta guardada<br/><i>0 USD · milisegundos</i>"]
-    X -- "no" --> E["<b>① Embedding</b><br/>la más parecida de las<br/>ya contestadas"]
+    X -- "no" --> B{"¿hay algo antes?<br/><i>turnos, hechos<br/>o documentos</i>"}
+    B -- "sí" --> M
+    B -- "no" --> E["<b>① Embedding</b><br/>la más parecida de las<br/>ya contestadas"]
     E --> U{"¿similitud<br/>≥ 0,80?"}
-    U -- "no" --> M["Modelo<br/><i>estima y se guarda en las dos</i>"]
+    U -- "no" --> M["Modelo<br/><i>estima y se guarda en la exacta;<br/>si no había nada antes,<br/>también en la semántica</i>"]
     U -- "sí" --> J["<b>② Comprobación</b><br/>«¿qué pide una<br/>que no pida la otra?»"]
     J -- "algo" --> M
     J -- "nada" --> S["Respuesta guardada<br/><i>una décima parte del coste</i>"]
@@ -618,14 +904,16 @@ El prompt de estimación no está escrito en el código: vive en plantillas [Jin
 ```
 app/prompts/
 ├── loader.py
-└── estimation/
-    ├── v1/                # la versión por defecto
-    │   ├── system.j2      # rol, tarifas, reglas y un bloque por cada elección de la petición
-    │   ├── user.j2        # envuelve la descripción en <project_description>
-    │   ├── examples.j2    # ejemplos few-shot; system.j2 lo incluye con {% include %}
-    │   └── examples.json  # esos ejemplos, como Estimation: lo mismo que debe devolver el modelo
-    └── v2/                # una variación: tono conservador y otros ejemplos
-        └── …              # los mismos cuatro archivos
+├── estimation/
+│   ├── v1/                  # la versión por defecto
+│   │   ├── system.j2        # rol, tarifas, reglas y un bloque por cada elección de la petición
+│   │   ├── conversation.j2  # reglas de una conversación y <project_metadata>; solo si la hay
+│   │   ├── user.j2          # envuelve la descripción en <project_description>, y los adjuntos
+│   │   ├── examples.j2      # ejemplos few-shot; system.j2 lo incluye con {% include %}
+│   │   └── examples.json    # esos ejemplos, como Estimation: lo mismo que debe devolver el modelo
+│   └── v2/                  # una variación: tono conservador y otros ejemplos
+│       └── …                # los mismos cinco archivos
+└── project_facts/v1/        # qué hechos del proyecto ha cambiado un turno
 ```
 
 `render_estimation_prompt(request, version="v1")`, en `app/prompts/loader.py`, devuelve el par `(system, user)` listo para enviar al modelo como dos mensajes separados:
@@ -633,9 +921,10 @@ app/prompts/
 ```mermaid
 flowchart LR
     R["<b>EstimationRequest</b><br/>description<br/>project_type<br/>detail_level<br/>output_format"] --> L["<b>render_estimation_prompt</b><br/><i>app/prompts/loader.py</i><br/>Jinja2 · StrictUndefined"]
-    V["<b>estimation/v1/</b><br/>system.j2 ← examples.j2<br/>user.j2<br/>examples.json"] --> L
-    L --> S["<b>system</b><br/><i>depende solo de las tres elecciones:<br/>se repite de llamada en llamada</i>"]
-    L --> U["<b>user</b><br/><i>la descripción, dentro de<br/>&lt;project_description&gt;</i>"]
+    V["<b>estimation/v1/</b><br/>system.j2 ← examples.j2<br/>system.j2 ← conversation.j2<br/>user.j2<br/>examples.json"] --> L
+    C["<b>Session</b> · opcional<br/><i>hechos y documentos</i>"] -.-> L
+    L --> S["<b>system</b><br/><i>depende solo de las tres elecciones:<br/>se repite de llamada en llamada<br/>en una conversación, los hechos al final</i>"]
+    L --> U["<b>user</b><br/><i>la descripción, dentro de<br/>&lt;project_description&gt;,<br/>y los documentos</i>"]
     L -.-> G["log <b>prompt_rendered</b><br/><i>versión · huella de cada mensaje</i>"]
 ```
 
@@ -643,7 +932,7 @@ flowchart LR
 - **La descripción solo viaja en el mensaje `user`**, igual que los proyectos de referencia. El mensaje `system` no los contiene, así que es idéntico para todas las peticiones con las mismas tres elecciones, y el proveedor puede cachear ese prefijo.
 - **Los ejemplos se escriben como la respuesta.** `examples.j2` escribe cada estimación como el JSON que el modelo debe devolver, con los supuestos y los riesgos solo si el nivel de detalle los pide.
 - **`StrictUndefined`.** Una variable mal escrita en una plantilla hace fallar el render; no deja un hueco en el prompt.
-- **Una versión es una carpeta y no se edita una vez en uso.** Cambiar el prompt es crear `v2/` al lado de `v1/`. La excepción ha sido pasar a la salida estructurada: cambió lo que se pide al modelo, no cómo se le pide, y las dos versiones se adaptaron a la vez. Cada versión se carga desde su propia carpeta, así que sus plantillas se incluyen por nombre (`{% include "examples.j2" %}`) y copiar la carpeta no obliga a tocar rutas. Una versión que no existe es un error que nombra las que sí.
+- **Una versión es una carpeta y no se edita una vez en uso.** Cambiar el prompt es crear `v2/` al lado de `v1/`. Las conversaciones se añadieron a las dos versiones sin tocar lo que ya enviaban: fuera de una conversación, los prompts son idénticos byte a byte. La única excepción ha sido pasar a la salida estructurada: cambió lo que se pide al modelo, no cómo se le pide, y las dos versiones se adaptaron a la vez. Cada versión se carga desde su propia carpeta, así que sus plantillas se incluyen por nombre (`{% include "examples.j2" %}`) y copiar la carpeta no obliga a tocar rutas. Una versión que no existe es un error que nombra las que sí.
 - **Cada render deja un evento `prompt_rendered` en el log**, con la versión y una huella (los 12 primeros caracteres del SHA-256) del mensaje `system` y del `user`: sirve para saber qué prompt exacto produjo una respuesta sin volcar el prompt al log.
 
 #### Elegir la versión
@@ -753,17 +1042,32 @@ estimador-cag/
 │   ├── config.py            # Configuración desde .env y logging (structlog)
 │   ├── render.py            # Escribe una estimación en Markdown, en el formato pedido
 │   ├── guardrails/          # Qué entra al modelo (input.py) y qué sale de él (output.py)
+│   ├── sessions.py          # Lo que se recuerda de una conversación: historial, memoria y documentos
+│   ├── anchors.py           # Qué frases del cliente se conservan literales (puro)
+│   ├── tiers.py             # Para quién se escribe la estimación, por reglas (puro)
+│   ├── boss.py              # Qué defectos tiene una estimación revisada y qué se hace con ellos (puro)
+│   ├── attachments.py       # De un PDF o un Word a lo que lee el modelo, por los dos caminos
 │   ├── problems.py          # Respuestas de error en formato Problem Details
 │   ├── routers/
-│   │   └── estimations.py   # Endpoints HTTP
+│   │   ├── estimations.py   # Endpoints de una petición suelta, contexto y gasto
+│   │   └── sessions.py      # Endpoints de las conversaciones
 │   ├── schemas/
 │   │   ├── estimation.py    # Schemas de request y response
+│   │   ├── review.py        # El cotejo que rellena el crítico y la traza de una revisión
 │   │   └── result.py        # La estimación como datos: lo que rellena el modelo, tarifas y cálculos
 │   ├── prompts/
 │   │   ├── loader.py        # Renderiza las plantillas de una versión (Jinja2)
-│   │   └── estimation/      # Una carpeta por versión del prompt de estimación (v1, v2): plantillas y ejemplos
+│   │   ├── estimation/      # Una carpeta por versión del prompt de estimación (v1, v2): plantillas y ejemplos
+│   │   ├── project_facts/   # El prompt que extrae los hechos del proyecto
+│   │   ├── critic/          # El que coteja una estimación con lo pedido
+│   │   └── conversation_summary/ # El que resume los turnos que salen de la ventana
 │   ├── services/
 │   │   ├── llm_service.py   # Orquesta una estimación: prompt, cache, llamada, correcciones y métricas
+│   │   ├── conversation.py  # Un turno de una conversación: la misma estimación, con memoria
+│   │   ├── summary.py       # El resumen acumulado de los turnos que salen de la ventana
+│   │   ├── review.py        # El bucle Actor-Critic-Boss
+│   │   ├── critic.py        # La pregunta al crítico
+│   │   ├── aside.py         # La forma común de las preguntas pequeñas: hechos, resumen y cotejo
 │   │   ├── llm_wrapper.py   # Única puerta a los modelos (LiteLLM): reintentos, timeout y modelo de respaldo
 │   │   ├── cache.py         # Cache de respuestas en Redis: clave, lectura y escritura
 │   │   ├── semantic_cache.py # Cache por significado: vectores, candidato y comprobación
@@ -772,9 +1076,9 @@ estimador-cag/
 │   │   └── budget.py        # Gasto del día, presupuesto diario y aviso por respuesta cara
 ├── badges/tests.json        # Datos del badge de tests del README; los escribe la suite
 ├── docs/sesiones/            # Enunciado y criterios de aceptación de cada sesión
-├── docs/capturas/            # Capturas y GIF del formulario, sacados de los tests en el navegador
+├── docs/capturas/            # Capturas y vídeo de la página, sacados de los tests en el navegador
 ├── tests/                   # Tests unitarios y de integración: no abren navegador ni llaman al modelo
-├── e2e/                     # Tests en un navegador real, con Playwright
+├── e2e/                     # Tests en un navegador real, con Playwright y CDP; graban el vídeo
 ├── .env.example
 ├── docker-compose.yml       # Redis para desarrollo local
 ├── ui/
@@ -804,6 +1108,15 @@ uv run pytest tests/prompts  # solo las plantillas del prompt: menos de un segun
 
 Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un doble, así que no necesitan API key ni consumen tokens. Tampoco necesitan Redis: usan `fakeredis`.
 
+Los que usan Redis se pueden pasar además contra uno de verdad. Con `TEST_REDIS_URL`, cada uno se ejecuta dos veces, con el simulado y con el real, y así se ve si `fakeredis` se comporta distinto:
+
+```bash
+docker compose up -d
+TEST_REDIS_URL=redis://127.0.0.1:6379/15 uv run pytest
+```
+
+Los tests vacían esa base de datos antes y después de usarla. Por eso tiene que ser una distinta de la `0`, que es la de la aplicación; con la `0` no arrancan. En GitHub Actions se ejecutan siempre de las dos formas.
+
 | Tests | Qué comprueban |
 |---|---|
 | `tests/prompts/` | El render de las plantillas: cada opción añade su bloque y solo el suyo, las 36 combinaciones, los ejemplos y el loader; y lo que debe cumplir cualquier versión (`test_versions.py`) |
@@ -812,6 +1125,11 @@ Los tests no llaman al LLM: sustituyen el servicio, el wrapper o LiteLLM por un 
 | `tests/guardrails/` | Qué se rechaza, qué se oculta, qué se repara y, sobre todo, qué se deja pasar |
 | `test_llm_wrapper.py`, `test_cache.py`, `test_semantic_cache.py` | Reintentos, modelo de respaldo y las dos caches de respuestas |
 | `test_costs.py`, `test_budget.py`, `test_budget_api.py` | Coste por llamada, gasto del día y presupuesto |
+| `test_sessions.py`, `test_conversation.py` | La ventana, la memoria y la caducidad; y conversaciones completas por la API con `httpx.AsyncClient`: qué viaja en cada turno, qué se recuerda y qué pasa cuando algo falla |
+| `test_anchors.py` | Qué frases se conservan literales y cuáles no comprometen a nadie |
+| `test_tiers.py` | Qué señales deciden para quién se escribe, cuáles no y en qué orden |
+| `test_boss.py` | Qué es un defecto, qué decide el boss y el bucle entero, con un actor y un crítico que son funciones del test |
+| `test_attachments.py` | Los dos caminos de los adjuntos y todas las formas en que un archivo puede estar mal. Los PDF y los Word se generan en el momento (`tests/files.py`) |
 | `test_problems.py`, `test_health.py` | Formato de los errores y estado del servicio |
 | `test_streamlit_app.py` | El formulario, con `AppTest` de Streamlit y sin abrir un navegador (para eso están los [tests en el navegador](#tests-en-el-navegador)): habla por HTTP con la aplicación FastAPI en el mismo proceso, así que recorre formulario, cliente, endpoint, servicio y plantillas |
 
@@ -828,40 +1146,51 @@ uv run pytest e2e --video on --output e2e-results/video   # graba un vídeo por 
 
 ```mermaid
 flowchart LR
-    P["<b>pytest + Playwright</b><br/><i>e2e/</i>"] -- "CDP" --> C["Chromium"]
+    P["<b>pytest</b><br/><i>e2e/</i>"] -- "Playwright<br/><i>como un usuario</i>" --> C["Chromium"]
+    P -- "CDP · e2e/cdp.py<br/><i>tráfico, consola, móvil, red lenta</i>" --> C
+    C -- "fotogramas" --> V["ffmpeg → mp4 y GIF"]
     C -- "HTTP · WebSocket" --> S["<b>Formulario</b><br/>Streamlit, en su propio proceso"]
     S -- "HTTP · SSE" --> A["<b>API</b><br/>uvicorn, en un hilo del proceso de pytest"]
-    A --> M["<b>Modelo simulado</b><br/><i>escribe la respuesta a trozos<br/>y guarda los prompts que recibe</i>"]
-    P -. "sustituye llm_wrapper.stream" .-> M
+    A --> M["<b>Modelo simulado</b><br/><i>e2e/doubles.py<br/>responde según lo que recibe<br/>y guarda los prompts</i>"]
+    P -. "sustituye al de llm_wrapper" .-> M
 ```
 
 La API corre en un hilo del propio proceso de tests, y por eso el modelo se puede sustituir por un doble, igual que en los tests unitarios: no hace falta API key ni se gastan tokens. El formulario corre como en producción, en su propio proceso, y solo conoce la API por su dirección. Cada test parte de la página recién cargada y sin gasto acumulado.
 
-Comprueban lo que solo se ve en un navegador: que la página es un formulario con sus cuatro campos, que la respuesta acaba pintada como una tabla HTML, que el panel lateral muestra las cifras enteras, que las opciones elegidas con el ratón llegan al modelo como el prompt esperado y que un error de la API se lee en la página. Ya han servido: la primera ejecución enseñó que el coste y una etiqueta salían cortados en el panel lateral y que dos líneas de la estimación se pintaban pegadas, cosas que `AppTest` no ve porque no dibuja nada.
+El modelo simulado (`e2e/doubles.py`) no repite una respuesta fija: busca unas pocas palabras en lo que recibe y añade o quita fases según lo que encuentre. Así, si la fase de SAP aparece en la tabla es que el PDF ha llegado hasta él. No dice nada de cómo se comporta un modelo real; para eso está la evaluación de más abajo.
 
-Cada ejecución deja capturas en `e2e-results/capturas/` (ignorado por git). Las imágenes de `docs/capturas/` salen de una ejecución y se copian a mano; el texto de la estimación que se ve en ellas es el del modelo simulado.
+| Archivo | Qué comprueba |
+|---|---|
+| `test_formulario.py` | La página y sus campos, la respuesta pintada como una tabla HTML, las cifras del panel lateral, que las opciones elegidas con el ratón llegan al modelo y que un error se lee en la página |
+| `test_conversacion.py` | Tres turnos con un PDF y la memoria cambiando a la vista; releer un turno anterior; empezar de nuevo; dos pestañas, dos conversaciones; un escaneado rechazado sin perder el mensaje; un doble clic impaciente; una estimación revisada en dos rondas |
+| `test_conversacion.py`, por CDP | Que el navegador solo habla con el formulario (ni con la API ni con el proveedor, y sin rastro de la clave), que no hay errores en la consola, que la página cabe en un móvil y que funciona con una red lenta |
 
-Los GIF de este README son los vídeos de dos tests, grabados despacio y convertidos con ffmpeg:
+Playwright maneja la página como lo haría una persona. Lo que una persona no hace (mirar el tráfico, leer la consola, hacerse pasar por un móvil, filmar la pantalla) se le pide directamente a Chromium por el [Chrome DevTools Protocol](https://chromedevtools.github.io/devtools-protocol/), en `e2e/cdp.py`.
+
+Cada ejecución deja capturas en `e2e-results/capturas/` y la conversación en `e2e-results/conversacion.mp4` y `.gif` (ignorados por git). Para un vídeo que se pueda seguir, escrito a velocidad humana:
 
 ```bash
-E2E_PAUSE=0.12 uv run pytest e2e --video on --output e2e-results/gif --slowmo 350 -k "rendered_table or too_short"
-ffmpeg -ss 0.6 -i video.webm -vf "fps=8,scale=900:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=96[p];[b][p]paletteuse=dither=none" estimacion.gif
+E2E_FILM=1 E2E_PAUSE=0.06 uv run pytest e2e -k three_turns
 ```
 
-`E2E_PAUSE` son los segundos que el modelo simulado espera entre fragmento y fragmento, y `--slowmo`, los milisegundos entre una acción del navegador y la siguiente.
+`E2E_PAUSE` son los segundos que el modelo simulado espera entre fragmento y fragmento. Los fotogramas los manda Chromium (`Page.startScreencast`) cada vez que repinta, cada uno con su instante, y `ffmpeg` (incluido en la dependencia `imageio-ffmpeg`) los monta respetando esos tiempos. Las imágenes de `docs/capturas/` salen de ahí y se copian a mano; las estimaciones que se ven son las del modelo simulado.
 
-| El formulario | Una estimación terminada | Una descripción demasiado corta |
-|---|---|---|
-| ![El formulario vacío](docs/capturas/01-formulario.png) | ![La estimación en tabla de fases](docs/capturas/02-estimacion.png) | ![Se envía una descripción de siete caracteres y la página muestra el problema que devuelve la API](docs/capturas/descripcion-corta.gif) |
+| La página al abrirla | El primer turno |
+|---|---|
+| ![El formulario vacío, con la memoria del proyecto en blanco](docs/capturas/01-formulario.png) | ![La estimación en tabla de fases](docs/capturas/02-estimacion.png) |
+
+| Tres turnos después | Un PDF escaneado |
+|---|---|
+| ![La estimación sin pagos, los dos turnos anteriores plegados y la memoria del proyecto completa](docs/capturas/03-conversacion.png) | ![La página explica que el PDF no tiene texto y conserva el mensaje y el archivo](docs/capturas/04-adjunto-rechazado.png) |
 
 En GitHub Actions hay un job aparte, `e2e`, que los ejecuta y guarda capturas y vídeos como artefacto de la ejecución.
 
-El badge "unit tests" de la cabecera dice cuántos tests pasan y cuántos se omiten (los que llaman al modelo real). Sus datos están en `badges/tests.json`, que `tests/conftest.py` reescribe al terminar una ejecución de la suite entera sin fallos; una ejecución parcial o con fallos no lo toca. El archivo se sube con el commit que cambia el número de tests, y [shields.io](https://shields.io/badges/endpoint-badge) lo lee de la rama `estimador-sesion04`: al cambiar de rama de trabajo hay que cambiar la rama en la URL del badge.
+El badge "unit tests" de la cabecera dice cuántos tests pasan y cuántos se omiten (los que llaman al modelo real). Sus datos están en `badges/tests.json`, que `tests/conftest.py` reescribe al terminar una ejecución de la suite entera sin fallos; una ejecución parcial o con fallos no lo toca. El archivo se sube con el commit que cambia el número de tests, y [shields.io](https://shields.io/badges/endpoint-badge) lo lee de la rama `estimador-sesion05`: al cambiar de rama de trabajo hay que cambiar la rama en la URL del badge.
 
-Un test de plantilla dice qué prompt se envía, no si ese prompt produce buenas estimaciones. Para eso hay una evaluación que sí llama al proveedor configurado en `.env`: comprueba que la respuesta respeta el formato y el nivel de detalle pedidos, que lo que no es software se queda sin cifras, la moderación y la comprobación de la cache semántica. Solo se ejecuta si se pide, y cuesta alrededor de un céntimo:
+Un test de plantilla dice qué prompt se envía, no si ese prompt produce buenas estimaciones. Para eso hay una evaluación que sí llama al proveedor configurado en `.env`: comprueba que la respuesta respeta el formato y el nivel de detalle pedidos, que lo que no es software se queda sin cifras, la moderación, la comprobación de la cache semántica y que una conversación de varios turnos mantiene el hilo, el nombre del proyecto y los documentos. Solo se ejecuta si se pide, y cuesta unos pocos céntimos:
 
 ```bash
-RUN_LLM_EVAL=1 uv run pytest tests/test_live_model.py
+RUN_LLM_EVAL=1 uv run pytest tests/test_live_model.py tests/test_live_conversation.py
 ```
 
 ## Contribuir
@@ -872,6 +1201,8 @@ Las contribuciones son bienvenidas:
 2. Crea una rama a partir de `main`.
 3. Añade tests para el comportamiento nuevo y comprueba que `uv run pytest` pasa.
 4. Abre un pull request describiendo el cambio.
+
+El código sigue el patrón puro/impuro: las decisiones son funciones puras y los efectos (modelo, Redis, reloj, log) se quedan en el borde. Las docstrings y los comentarios van en español; los identificadores, los mensajes de error y todo lo que lee el modelo, en inglés. Como Pydantic manda al modelo la docstring de una clase como descripción de su schema, las que se usan de `response_format` llevan la suya aparte, en `model_config`.
 
 ## Licencia
 

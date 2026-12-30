@@ -1,0 +1,43 @@
+{% if summary %}
+<conversation_summary>
+{{ summary }}
+</conversation_summary>
+
+{% endif %}
+{% if agreements or earlier %}
+<earlier_messages>
+{% for text in agreements %}
+- {{ text }}
+{% endfor %}
+{% for text in earlier %}
+- {{ text[:excerpt] }}
+{% endfor %}
+</earlier_messages>
+
+{% endif %}
+<client_message>
+{{ message }}
+</client_message>
+
+<notes>
+{{ metadata.model_dump_json() }}
+</notes>
+
+{% for document in documents %}
+<document name="{{ document.name }}">
+{{ document.text[:excerpt] }}
+</document>
+
+{% endfor %}
+Project type: {{ project_type | replace("_", " ") }}.
+
+<estimation>
+{{ estimation.title }}
+{% for phase in estimation.phases %}
+
+Phase {{ loop.index0 }}: {{ phase.name }} ({{ phase.hours }} hours, {{ phase.profile }})
+{{ phase.covers }}
+{% endfor %}
+</estimation>
+
+Match the estimation against what the client asked for.

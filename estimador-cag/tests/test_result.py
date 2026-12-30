@@ -1,4 +1,4 @@
-"""The estimation as data: what a model may write, and what is worked out from it."""
+"""La estimación como datos: qué puede escribir un modelo y qué se calcula a partir de ello."""
 
 import json
 
@@ -20,7 +20,7 @@ def test_costs_and_totals_are_worked_out_from_hours_and_profiles(draft):
 
 
 def test_a_total_the_model_writes_anyway_is_ignored(draft):
-    """The bug this shape removes: gpt-4o-mini wrote 11.850 for phases that added up to 10.850."""
+    """El error que elimina este esquema: gpt-4o-mini puso 11.850 a fases que sumaban 10.850."""
     assert draft(total_cost_eur=1, total_hours=1).total_cost_eur == 12900
 
 
@@ -74,4 +74,4 @@ def test_only_the_detailed_level_keeps_assumptions_and_risks(draft):
     assert full.at("detailed") == full
     for level in ("summary", "medium"):
         assert full.at(level).risks == [] and full.at(level).phases[0].assumptions == []
-    assert full.risks  # `at` returns another estimation
+    assert full.risks  # `at` devuelve otra estimación

@@ -1,4 +1,4 @@
-"""The guards on what the model answers: what is dropped, what is sent back, what is let through."""
+"""Las guardas sobre lo que responde el modelo: qué se descarta, se devuelve o se deja pasar."""
 
 import json
 
@@ -56,7 +56,7 @@ def test_detail_nobody_asked_for_is_dropped(draft, make_request):
     assert settled.risks == [] and not any(phase.assumptions for phase in settled.phases)
 
 
-# --- in the pipeline -------------------------------------------------------------------
+# --- en el pipeline --------------------------------------------------------------------
 
 
 def test_the_model_is_asked_to_fix_what_does_not_fit(model, make_request):

@@ -1,8 +1,8 @@
-"""The estimator in a real browser: API, form and Chromium, with a model that costs nothing.
+"""El estimador en un navegador real: API, formulario y Chromium, con un modelo que no cuesta nada.
 
-The API runs in this process, on a thread, so its model can be replaced by a
-double like in the unit tests. The form runs as Streamlit does in production,
-in its own process, and only knows the API by its address.
+La API se ejecuta en este proceso, en un hilo, para poder cambiar su modelo por un
+doble como en los tests unitarios. El formulario se ejecuta como lo hace Streamlit
+en producción, en su propio proceso, y de la API solo conoce la dirección.
 """
 
 import os
@@ -18,22 +18,27 @@ import pytest
 import uvicorn
 from playwright.sync_api import expect
 
-# Importing the unit tests' conftest fixes the settings (no real key, no Redis) before the app loads.
-from tests.conftest import BODY, DRAFT_JSON
+# El conftest de los tests unitarios fija los ajustes (sin key real ni Redis) antes de la app.
+import tests.conftest  # noqa: F401
 
 os.environ.update(DAILY_BUDGET_USD="", COST_ALERT_USD="", LOG_LEVEL="WARNING")
 
 from app.main import app  # noqa: E402
 from app.services import budget, llm_service  # noqa: E402
 from app.services.llm_service import Completion  # noqa: E402
+from app.schemas.review import Audit  # noqa: E402
+from app.sessions import ProjectUpdate  # noqa: E402
+from e2e import doubles  # noqa: E402
+from e2e.page import SUBMIT  # noqa: E402
 
-# A cold Streamlit, or a recording slowed down on purpose, needs more than the default 5 s.
+# Un Streamlit en frío, o una grabación ralentizada a propósito, necesita más de los 5 s de serie.
 expect.set_options(timeout=15_000)
 
 PROJECT = Path(__file__).parent.parent
-SHOTS = PROJECT / "e2e-results" / "capturas"
-PIECE = 24  # characters per streamed delta
-# Seconds between deltas. E2E_PAUSE slows the writing down for a recording worth watching.
+RESULTS = PROJECT / "e2e-results"
+SHOTS = RESULTS / "capturas"
+PIECE = 24  # caracteres por delta del streaming
+# Segundos entre deltas. E2E_PAUSE frena la escritura para una grabación que valga la pena ver.
 PAUSE = float(os.getenv("E2E_PAUSE", "0.03"))
 
 
@@ -57,15 +62,20 @@ def _wait_for(url: str, seconds: float = 60) -> None:
 
 @pytest.fixture(scope="session")
 def model():
-    """The model behind the API: writes an estimation piece by piece and keeps the prompts it got."""
+    """El modelo de la API: escribe trozo a trozo y guarda los prompts de las estimaciones."""
     calls = []
 
-    def fake_stream(model, system, messages, *, max_tokens, response_format=None):
-        calls.append({"system": system, "user": messages[0]["content"]})
-        for start in range(0, len(DRAFT_JSON), PIECE):
+    def fake_stream(model, system, messages, *, max_tokens, response_format=None, temperature=None):
+        if response_format is ProjectUpdate:
+            return Completion(doubles.facts(messages[-1]["content"]), "stop", 310, 20)
+        if response_format is Audit:
+            return Completion(doubles.audit(messages[-1]["content"]), "stop", 900, 120)
+        calls.append({"system": system, "user": messages[-1]["content"]})
+        answer = doubles.estimate(system, messages)
+        for start in range(0, len(answer), PIECE):
             time.sleep(PAUSE)
-            yield DRAFT_JSON[start : start + PIECE]
-        return Completion(DRAFT_JSON, "stop", 1390, 163)
+            yield answer[start : start + PIECE]
+        return Completion(answer, "stop", 1390, 163)
 
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(llm_service.llm_wrapper, "stream", fake_stream)
@@ -74,7 +84,7 @@ def model():
 
 @pytest.fixture(scope="session")
 def api_url(model) -> str:
-    """The FastAPI app served by uvicorn on a thread of this process."""
+    """La app de FastAPI, servida por uvicorn en un hilo de este proceso."""
     port = _free_port()
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, daemon=True)
@@ -87,7 +97,7 @@ def api_url(model) -> str:
 
 @pytest.fixture(scope="session")
 def form_url(api_url) -> str:
-    """The Streamlit form in its own process, pointed at the API of the test."""
+    """El formulario de Streamlit en su propio proceso, apuntando a la API del test."""
     port = _free_port()
     process = subprocess.Popen(
         [
@@ -112,25 +122,25 @@ def form_url(api_url) -> str:
 
 @pytest.fixture(scope="session")
 def browser_context_args(browser_context_args) -> dict:
-    """A window in Spanish, tall enough for a whole estimation (Streamlit scrolls inside
-    the page, so a full-page capture is no taller than the window); pytest-playwright
-    adds the video when asked to."""
+    """Una ventana en español, lo bastante alta para una estimación entera (Streamlit hace el
+    scroll dentro de la página, así que una captura completa no es más alta que la ventana);
+    pytest-playwright añade el vídeo cuando se le pide."""
     return {**browser_context_args, "viewport": {"width": 1440, "height": 1500}, "locale": "es-ES"}
 
 
 @pytest.fixture
 def form(page, form_url, model):
-    """The form, loaded and ready, with nothing asked to the model or spent yet."""
+    """El formulario, cargado y listo, sin nada pedido al modelo ni gastado todavía."""
     model.clear()
     budget.get_spend_store.cache_clear()
     page.goto(form_url)
-    page.get_by_role("button", name="Generar estimación").wait_for()
+    page.get_by_role("button", name=SUBMIT).wait_for()
     return page
 
 
 @pytest.fixture
 def shot(page):
-    """Save a capture under e2e-results/capturas/, once Streamlit has finished its run."""
+    """Guardar una captura en e2e-results/capturas/, cuando Streamlit ha terminado su ejecución."""
 
     def save(name: str) -> Path:
         SHOTS.mkdir(parents=True, exist_ok=True)
@@ -142,5 +152,8 @@ def shot(page):
 
 
 @pytest.fixture
-def body() -> dict:
-    return dict(BODY)
+def cdp(page):
+    """Una línea con el Chromium de la página, en el DevTools Protocol."""
+    session = page.context.new_cdp_session(page)
+    yield session
+    session.detach()

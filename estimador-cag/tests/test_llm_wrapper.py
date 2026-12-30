@@ -1,4 +1,4 @@
-"""The wrapper against a LiteLLM that never leaves the process."""
+"""El wrapper frente a un LiteLLM que nunca sale del proceso."""
 
 from types import SimpleNamespace
 
@@ -29,7 +29,7 @@ def _broken_after(chunks: list[SimpleNamespace]):
 
 @pytest.fixture
 def litellm_calls(monkeypatch):
-    """Answer LiteLLM calls from a script: `answers[model]` is a text or an exception."""
+    """Responder a LiteLLM según un guion: `answers[model]` es un texto o una excepción."""
     calls, answers = [], {}
 
     def answer(request):
@@ -50,13 +50,13 @@ def litellm_calls(monkeypatch):
 
 @pytest.fixture
 def fallback(spending, monkeypatch):
-    """Configure an Anthropic model behind the OpenAI one, with a key for it."""
+    """Configurar un modelo de Anthropic como respaldo del de OpenAI, con una key para él."""
     monkeypatch.setattr(spending, "llm_fallback_model", "anthropic/claude-haiku-4-5")
     monkeypatch.setattr(spending, "anthropic_api_key", type(spending.openai_api_key)("clave"))
 
 
 def _stream(model="gpt-4o-mini", **options):
-    """The deltas of a stream and the completion it returns."""
+    """Los deltas de un streaming y la respuesta completa que devuelve."""
     deltas, stream = [], llm_wrapper.stream(model, "Sistema", QUESTION, max_tokens=500, **options)
     while True:
         try:
@@ -76,7 +76,7 @@ def _complete(model="gpt-4o-mini", **options):
         ("claude-haiku-4-5", "anthropic"),
         ("anthropic/claude-haiku-4-5", "anthropic"),
         ("gemini/gemini-2.5-flash", "gemini"),
-        ("un-modelo-cualquiera", "openai"),  # the configured provider
+        ("un-modelo-cualquiera", "openai"),  # el proveedor configurado
     ],
 )
 def test_the_provider_is_read_from_the_model_name(model, provider):
@@ -197,5 +197,16 @@ def test_a_stream_that_breaks_halfway_is_not_continued_by_the_fallback(litellm_c
 
     with pytest.raises(LLMServiceError):
         _stream()
+
+    assert [call["model"] for call in litellm_calls.calls] == ["openai/gpt-4o-mini"]
+
+
+def test_a_question_with_a_file_is_not_sent_to_another_provider(litellm_calls, fallback):
+    """El de respaldo no podría abrirlo: un archivo solo existe donde se subió."""
+    litellm_calls.answers["openai/gpt-4o-mini"] = RuntimeError("down")
+    parts = [{"type": "text", "text": "Hola"}, {"type": "file", "file": {"file_id": "file-1"}}]
+
+    with pytest.raises(LLMServiceError):
+        next(llm_wrapper.stream("gpt-4o-mini", "Sistema", [{"role": "user", "content": parts}], max_tokens=5))
 
     assert [call["model"] for call in litellm_calls.calls] == ["openai/gpt-4o-mini"]

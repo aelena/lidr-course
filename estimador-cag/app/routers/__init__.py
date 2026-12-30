@@ -1,1 +1,1 @@
-"""HTTP endpoints. Routers validate input and delegate to services."""
+"""Endpoints HTTP. Los routers validan la entrada y delegan en los servicios."""

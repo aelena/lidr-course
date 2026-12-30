@@ -1,4 +1,4 @@
-"""The daily spend and its two thresholds; the provider is a double, no LLM is called."""
+"""El gasto diario y sus dos umbrales; el proveedor es un doble, no se llama a ningún LLM."""
 
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime
@@ -14,12 +14,12 @@ from tests.conftest import ANSWER as BASIC
 from tests.conftest import BODY
 
 REQUEST = EstimationRequest(**BODY)
-# What the stubbed provider reports per call: 800 input and 90 output tokens of gpt-4o-mini.
+# Lo que da por llamada el proveedor simulado: 800 tokens de entrada y 90 de salida de gpt-4o-mini.
 CALL_COST = 0.000174
 
 
 class Recorder:
-    """Stands in for a structlog logger and keeps the warnings."""
+    """Hace de logger de structlog y guarda los avisos."""
 
     def __init__(self) -> None:
         self.warnings: list[tuple[str, dict]] = []
@@ -41,7 +41,7 @@ def warnings(monkeypatch) -> list[tuple[str, dict]]:
 
 @pytest.fixture
 def provider_calls(model) -> list[dict]:
-    """The calls that reach the provider."""
+    """Las llamadas que llegan al proveedor."""
     return model.calls
 
 
@@ -55,7 +55,7 @@ def _stream() -> dict:
     return stream.result
 
 
-# --- the store ---------------------------------------------------------------
+# --- el almacén --------------------------------------------------------------
 
 
 def test_the_store_adds_up_the_spend_of_a_day():
@@ -144,7 +144,7 @@ def test_the_day_ends_at_utc_midnight():
     assert budget.seconds_until_reset(datetime(2026, 12, 1, 0, 0, 0, tzinfo=UTC)) == 86400
 
 
-# --- the daily budget --------------------------------------------------------
+# --- el presupuesto diario ---------------------------------------------------
 
 
 def test_without_a_budget_nothing_is_checked():
@@ -198,7 +198,7 @@ def test_yesterdays_spend_does_not_count_today(spending, monkeypatch):
     assert budget.spent_today() == 0
 
 
-# --- the alert for one expensive response ------------------------------------
+# --- el aviso por una respuesta cara -----------------------------------------
 
 
 def test_a_response_above_the_alert_logs_a_warning_and_still_counts(
@@ -229,7 +229,7 @@ def test_a_response_of_unknown_cost_does_not_count():
     assert budget.spent_today() == 0
 
 
-# --- usage -------------------------------------------------------------------
+# --- el consumo --------------------------------------------------------------
 
 
 def test_usage_without_a_budget_has_nothing_remaining_to_report():
@@ -256,7 +256,7 @@ def test_usage_reports_what_is_left_and_never_less_than_zero(spending, monkeypat
     assert budget.usage()["remaining_usd"] == 0
 
 
-# --- the service -------------------------------------------------------------
+# --- el servicio -------------------------------------------------------------
 
 
 def test_a_generated_estimation_carries_its_cost_and_adds_it_to_the_day(provider_calls):
@@ -296,7 +296,7 @@ def test_the_call_that_crosses_the_budget_completes_and_the_next_one_is_blocked(
     with pytest.raises(BudgetExceededError):
         run()
 
-    assert len(provider_calls) == 1  # the blocked request never reached the provider
+    assert len(provider_calls) == 1  # la petición bloqueada no llegó al proveedor
     assert budget.spent_today() == CALL_COST
 
 

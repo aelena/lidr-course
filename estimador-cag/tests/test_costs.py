@@ -1,4 +1,4 @@
-"""The cost of a call, from its tokens and the price table."""
+"""El coste de una llamada, a partir de sus tokens y de la tabla de precios."""
 
 import pytest
 
@@ -6,7 +6,7 @@ from app.services.costs import PRICES, call_cost, price_for
 
 
 def test_the_cost_adds_input_and_output_tokens_at_their_own_price():
-    # gpt-4o-mini: 0.15 USD per million input tokens, 0.60 per million output tokens.
+    # gpt-4o-mini: 0,15 USD por millón de tokens de entrada y 0,60 por millón de salida.
     assert call_cost("gpt-4o-mini", 1_000_000, 0) == 0.15
     assert call_cost("gpt-4o-mini", 0, 1_000_000) == 0.60
     assert call_cost("gpt-4o-mini", 800, 90) == 0.000174

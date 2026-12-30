@@ -1,1 +1,1 @@
-"""Business logic, including the calls to the LLM provider."""
+"""La lógica de negocio, incluidas las llamadas al proveedor del LLM."""

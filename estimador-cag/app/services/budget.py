@@ -1,10 +1,13 @@
-"""Daily spend of the service and the two thresholds that watch it.
+"""El gasto diario del servicio y los dos umbrales que lo vigilan.
 
-The budget is checked before calling the model, against what is already
-spent: the call that crosses the limit completes and the next one is stopped.
-Days are UTC. The spend lives behind `SpendStore`: in Redis when `REDIS_URL`
-is set, so every process shares one count that survives a restart, and in the
-memory of the process otherwise.
+El presupuesto se comprueba antes de llamar al modelo, contra lo ya gastado: la
+llamada que cruza el límite termina y la siguiente se detiene. Los días son UTC.
+El gasto vive detrás de `SpendStore`: en Redis cuando `REDIS_URL` está definida,
+para que todos los procesos compartan una cuenta que sobrevive a los reinicios, y
+en la memoria del proceso en caso contrario.
+
+Casi todo es borde impuro (reloj, almacén, configuración y log). La excepción es
+`seconds_until_reset`, que es pura si se le pasa la hora.
 """
 
 from datetime import UTC, date, datetime, timedelta
@@ -22,26 +25,26 @@ log = structlog.get_logger()
 
 
 class SpendStore(Protocol):
-    """Accumulated spend in USD, per day."""
+    """El gasto acumulado en USD, por días."""
 
     def add(self, day: date, amount_usd: float) -> float:
-        """Add to the spend of a day and return its new total."""
+        """Sumar al gasto de un día y devolver su nuevo total."""
         ...
 
     def spent(self, day: date) -> float: ...
 
 
 class InMemorySpendStore:
-    """Spend of this process only; it starts from zero on every restart."""
+    """El gasto de este proceso y de ninguno más; empieza de cero en cada reinicio."""
 
     def __init__(self) -> None:
-        # The streaming endpoint runs in a threadpool, so calls arrive from several threads.
+        # El endpoint de streaming corre en un threadpool: las llamadas llegan desde varios hilos.
         self._lock = Lock()
         self._spent: dict[date, float] = {}
 
     def add(self, day: date, amount_usd: float) -> float:
         with self._lock:
-            # Only the given day is kept: earlier days are never read again.
+            # Solo se guarda el día indicado: los anteriores no se vuelven a leer.
             self._spent = {day: self._spent.get(day, 0.0) + amount_usd}
             return self._spent[day]
 
@@ -51,14 +54,14 @@ class InMemorySpendStore:
 
 
 class RedisSpendStore:
-    """Spend shared by every process of the service, and kept across restarts.
+    """El gasto que comparten todos los procesos del servicio y que se conserva al reiniciar.
 
-    While Redis cannot be reached the spend is counted in memory, so a Redis
-    that is down loosens the budget instead of failing the requests.
+    Mientras no se puede llegar a Redis el gasto se cuenta en memoria, así que un
+    Redis caído relaja el presupuesto en vez de hacer fallar las peticiones.
     """
 
     KEY_PREFIX = "spend:"
-    # A day's key outlives its day by one more, then Redis drops it.
+    # La clave de un día le sobrevive uno más y después Redis la descarta.
     TTL_SECONDS = 2 * 86_400
 
     def __init__(self, client: redis.Redis) -> None:
@@ -88,12 +91,12 @@ class RedisSpendStore:
 
 @lru_cache
 def get_spend_store() -> SpendStore:
-    """The store of the process; `get_spend_store.cache_clear()` starts a new one."""
+    """El almacén del proceso, único; con `get_spend_store.cache_clear()` se crea otro."""
     return RedisSpendStore(client) if (client := get_redis()) else InMemorySpendStore()
 
 
 class BudgetExceededError(Exception):
-    """The day's spend has reached the daily budget and the service is set to block."""
+    """El gasto del día ha alcanzado el presupuesto y el servicio está configurado para bloquear."""
 
     def __init__(self, spent_usd: float, limit_usd: float) -> None:
         super().__init__(
@@ -107,7 +110,10 @@ def today() -> date:
 
 
 def seconds_until_reset(now: datetime | None = None) -> int:
-    """Seconds left until the next UTC midnight, when the spend starts from zero."""
+    """Los segundos que faltan para la próxima medianoche UTC, cuando el gasto empieza de cero.
+
+    Nunca es menos de 1. Sin `now` se usa la hora actual.
+    """
     now = now or datetime.now(UTC)
     midnight = datetime.combine(now.date() + timedelta(days=1), datetime.min.time(), UTC)
     return max(1, round((midnight - now).total_seconds()))
@@ -118,7 +124,10 @@ def spent_today() -> float:
 
 
 def check_budget() -> None:
-    """Call before the model: stop, or warn, when the daily budget is already spent."""
+    """Se llama antes que al modelo: detiene o avisa si el presupuesto del día ya está gastado.
+
+    Con `BUDGET_ACTION=block` lanza `BudgetExceededError`; con `warn` solo lo deja en el log.
+    """
     settings = get_settings()
     limit, spent = settings.daily_budget_usd, spent_today()
     if limit is None or spent < limit:
@@ -134,7 +143,10 @@ def check_budget() -> None:
 
 
 def record_spend(cost_usd: float | None, **context: Any) -> None:
-    """Add the cost of a request to the day; a request of unknown cost does not count."""
+    """Sumar al día el coste de una petición; si es desconocido (`None`), no cuenta.
+
+    Avisa en el log cuando supera `COST_ALERT_USD`; `context` son los datos que acompañan al aviso.
+    """
     if cost_usd is None:
         return
     spent = get_spend_store().add(today(), cost_usd)
@@ -145,7 +157,7 @@ def record_spend(cost_usd: float | None, **context: Any) -> None:
 
 
 def usage() -> dict[str, Any]:
-    """The day's spend against the configured budget."""
+    """El gasto del día frente al presupuesto configurado, como lo enseña la API."""
     settings = get_settings()
     limit, spent = settings.daily_budget_usd, spent_today()
     return {

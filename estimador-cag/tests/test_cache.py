@@ -1,4 +1,4 @@
-"""The answer cache: its key, its storage, and what a hit means for a request."""
+"""La cache de respuestas: su clave, su almacén y qué supone un acierto para una petición."""
 
 from types import SimpleNamespace
 
@@ -21,7 +21,7 @@ FOLLOW_UP = [
 KEY = cache_key("Sistema", QUESTION, "gpt-4o-mini", max_tokens=500, reasoning_effort=None)
 
 
-# --- the key -------------------------------------------------------------------
+# --- la clave ------------------------------------------------------------------
 
 
 def test_the_same_question_has_the_same_key():
@@ -52,7 +52,7 @@ def test_the_same_follow_up_in_another_conversation_is_another_key():
     assert cache_key("Sistema", FOLLOW_UP, "m") != cache_key("Sistema", other_conversation, "m")
 
 
-# --- the storage -----------------------------------------------------------------
+# --- el almacén ------------------------------------------------------------------
 
 
 def test_an_answer_is_read_back_and_expires(redis, spending, monkeypatch):
@@ -84,7 +84,7 @@ def test_a_redis_that_is_down_is_a_miss_not_an_error(monkeypatch):
     assert cache.read(KEY) is None
 
 
-# --- a request that hits the cache -----------------------------------------------
+# --- una petición que acierta en la cache ----------------------------------------
 
 
 def _generate(**fields) -> dict:
@@ -170,7 +170,7 @@ def test_a_corrected_answer_is_cached_under_the_original_question(redis, model):
 
 
 def test_a_new_shape_of_the_answer_is_another_question(redis, model, monkeypatch):
-    """So nothing stored with an old schema is ever read with a new one."""
+    """Así, nada guardado con un esquema antiguo se lee nunca con uno nuevo."""
     _generate()
     monkeypatch.setattr(llm_service.Estimation, "model_json_schema", lambda: {"version": 2})
 
@@ -182,7 +182,7 @@ def test_a_cached_stream_arrives_in_one_piece(redis, model):
     deltas, second = _stream()
 
     assert len(model.calls) == 1
-    assert deltas == [BASIC]  # no progress: nobody is writing
+    assert deltas == [BASIC]  # sin progreso: no hay nadie escribiendo
     assert (first["cache_hit"], second["cache_hit"]) == (False, True)
     assert second["first_token_ms"] is not None
 

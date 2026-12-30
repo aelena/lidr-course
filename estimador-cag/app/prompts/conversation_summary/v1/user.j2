@@ -1,0 +1,12 @@
+<summary_so_far>
+{{ summary or "(none yet)" }}
+</summary_so_far>
+
+{% for turn in turns %}
+<dropped_turn>
+Client: {{ turn.message[:excerpt] }}
+Estimation given: {{ turn.estimation.title }}, {{ turn.estimation.total_hours }} hours in {{ turn.estimation.phases | length }} phases ({{ turn.estimation.phases | map(attribute="name") | join("; ") }}).
+</dropped_turn>
+
+{% endfor %}
+Write the summary that replaces the one above.

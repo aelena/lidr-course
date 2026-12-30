@@ -1,8 +1,11 @@
-"""Guards on what the model answers, beyond the shape the schema already checks.
+"""Guardrails sobre lo que responde el modelo, más allá de la forma que ya comprueba el schema.
 
-`review` compares an estimation with its request. Some of what it finds makes
-the answer unusable; the rest is worth asking the model to fix, but if it does
-not, an estimation with one phase too many beats no estimation.
+`review` compara una estimación con su petición. Parte de lo que encuentra hace
+que la respuesta no sirva; el resto merece pedir al modelo que lo corrija pero, si
+no lo hace, una estimación con una fase de más es mejor que ninguna.
+
+Todo el módulo es puro: dice qué está mal, y quien lo llama decide si vuelve a
+preguntar.
 """
 
 from collections import Counter
@@ -41,14 +44,14 @@ def _fixable(e: Estimation, level: DetailLevel) -> Iterator[str]:
 
 
 def settle(estimation: Estimation, request: EstimationRequest) -> Estimation:
-    """Drop what must not reach the client: detail nobody asked for, and the
-    figures of an estimation the model itself does not believe in."""
+    """Quitar lo que no debe llegar al cliente: el detalle que nadie pidió y las cifras
+    de una estimación en la que no cree ni el propio modelo."""
     e = estimation.at(request.detail_level)
     return e if e.confidence_pct >= LIMITS.estimable_pct else e.model_copy(update={"phases": []})
 
 
 def review(estimation: Estimation, request: EstimationRequest) -> Review:
-    """What is wrong with a settled estimation, given what was asked."""
+    """Qué está mal en una estimación ya pasada por `settle`, según lo que se pidió."""
     return Review(
         list(_blocking(estimation)),
         list(_fixable(estimation, request.detail_level)) if estimation.phases else [],

@@ -1,7 +1,10 @@
-"""What a call to the model costs, from the token counts the provider reports.
+"""Lo que cuesta una llamada al modelo, a partir de los tokens que informa el proveedor.
 
-The price table is maintained by hand: providers change their prices, and a
-model that is not listed has no known cost.
+La tabla de precios se mantiene a mano: los proveedores cambian sus precios, y un
+modelo que no está en ella no tiene coste conocido.
+
+`price_for` es pura; `call_cost` también lo sería si no avisara en el log de los
+modelos sin precio.
 """
 
 import re
@@ -13,7 +16,7 @@ log = structlog.get_logger()
 
 
 class Price(NamedTuple):
-    """USD per million tokens."""
+    """USD por millón de tokens, de entrada y de salida."""
 
     input: float
     output: float
@@ -26,17 +29,17 @@ PRICES: dict[str, Price] = {
     "text-embedding-3-small": Price(0.02, 0.00),
 }
 
-# The date a provider appends to a model snapshot: -2024-07-18 or -20251001.
+# La fecha que un proveedor añade a la versión de un modelo: -2024-07-18 o -20251001.
 _SNAPSHOT_DATE = re.compile(r"-(\d{4}-\d{2}-\d{2}|\d{8})$")
 
 
 def price_for(model: str) -> Price | None:
-    """The price of a model, whether it is named with its snapshot date or without."""
+    """El precio de un modelo, lleve o no la fecha de su versión; `None` si no está."""
     return PRICES.get(model) or PRICES.get(_SNAPSHOT_DATE.sub("", model))
 
 
 def call_cost(model: str, input_tokens: int, output_tokens: int) -> float | None:
-    """Cost in USD of the given tokens; None when the model is not in the price table."""
+    """El coste en USD de esos tokens; `None` si el modelo no está en la tabla de precios."""
     price = price_for(model)
     if price is None:
         log.warning("model_price_unknown", model=model)

@@ -1,14 +1,20 @@
-"""Asks the model for the estimation of a request.
+"""Pide al modelo la estimación de una petición.
 
-The prompt is rendered by `app.prompts.loader` from the fields of the request;
-the call goes through `app.services.llm_wrapper`; `app.guardrails` watches both
-ends. This module joins them and holds the model to the contract: the answer is
-the JSON of an `Estimation` that fits the request, or the model is told what is
-wrong with it and asked again.
+El prompt lo escribe `app.prompts.loader` con los campos de la petición; la
+llamada pasa por `app.services.llm_wrapper`; `app.guardrails` vigila los dos
+extremos. Este módulo los une y obliga al modelo a cumplir el contrato: la
+respuesta es el JSON de una `Estimation` que encaja con la petición o, si no, se
+le dice al modelo qué está mal y se le vuelve a preguntar.
 
-There is one pipeline, `stream_estimation`. It reports progress while the model
-writes and yields the estimation once it is known to be good: text that may yet
-be rejected is never shown. `generate_estimation` is the same, drained.
+Hay un solo pipeline, `answer_messages`, que comparten la petición suelta
+(`stream_estimation`) y los turnos de una conversación. Informa del progreso
+mientras el modelo escribe y entrega la estimación cuando ya se sabe que es
+buena: un texto que aún puede rechazarse no se enseña nunca.
+`generate_estimation` es lo mismo, consumido hasta el final.
+
+Mezcla las dos clases de funciones: `read`, `total`, `_correction` y `_spent` son
+puras; las demás leen el reloj, escriben en el log, consultan la cache, anotan el
+gasto o llaman al modelo.
 """
 
 import time
@@ -39,13 +45,13 @@ from app.services.llm_wrapper import (
 log = structlog.get_logger()
 
 MAX_TOKENS = 4096
-# Appears once per phase in the JSON the model is writing (inside a text it would be escaped).
+# Aparece una vez por fase en el JSON que escribe el modelo (dentro de un texto iría escapado).
 PHASE_MARK = '"hours"'
 
 
 @dataclass(frozen=True)
 class Progress:
-    """How far the model is: figures only, because nothing it wrote has been checked yet."""
+    """Por dónde va el modelo: solo cifras, porque nada de lo escrito se ha comprobado aún."""
 
     attempt: int
     phases: int
@@ -53,27 +59,40 @@ class Progress:
 
 @dataclass(frozen=True)
 class Answer:
-    """A good estimation and what it took to get it."""
+    """Una estimación buena y lo que ha hecho falta para conseguirla."""
 
     estimation: Estimation
     completions: tuple[Completion, ...]
     costs: tuple[float | None, ...]
     first_token_ms: int | None
-    warnings: tuple[str, ...] = ()  # what the model was asked to fix and did not
+    warnings: tuple[str, ...] = ()  # lo que se le pidió corregir al modelo y no corrigió
 
 
-# What a stream yields: progress, then the text. The return value is the result.
-Pipeline = Generator[Progress | str, None, dict[str, Any]]
+@dataclass(frozen=True)
+class Reviewing:
+    """Hay un borrador entero y lo está leyendo el crítico."""
+
+    round: int
+
+
+# Lo que entrega un stream: progreso y después el texto. El valor de retorno es el resultado.
+Step = Progress | Reviewing | str
+Pipeline = Generator[Step, None, dict[str, Any]]
 
 
 # ---------------------------------------------------------------------------
-# Holding the model to the contract
+# Obligar al modelo a cumplir el contrato
 # ---------------------------------------------------------------------------
 
 
 def read(text: str, request: EstimationRequest) -> tuple[Estimation | None, list[str]]:
-    """The estimation a model wrote, if it can be used, and everything wrong with it."""
-    # A model without structured output may wrap the JSON in a code fence.
+    """La estimación que ha escrito un modelo, si se puede usar, y todo lo que tiene mal.
+
+    Es `None` cuando no cumple el esquema o tiene un problema que impide usarla. Puede
+    haber estimación y problemas a la vez: son los que conviene corregir pero no la
+    invalidan.
+    """
+    # Un modelo sin salida estructurada puede envolver el JSON en un bloque de código.
     body = text.strip().removeprefix("```json").removeprefix("```").removesuffix("```")
     try:
         estimation = settle(Estimation.model_validate_json(body), request)
@@ -86,7 +105,7 @@ def read(text: str, request: EstimationRequest) -> tuple[Estimation | None, list
 
 
 def _correction(completion: Completion, problems: list[str]) -> list[Message]:
-    """The two turns that send an answer back to the model with what is wrong with it."""
+    """Los dos turnos que devuelven al modelo su respuesta junto con lo que tiene mal."""
     cut = "It was cut off at the length limit: be briefer.\n" if completion.finish_reason == "length" else ""
     listed = "\n".join(f"- {problem}" for problem in problems)
     return [
@@ -106,7 +125,11 @@ def _elapsed_ms(t0: float) -> int:
 def _watch(
     deltas: llm_wrapper.CompletionStream, attempt: int, t0: float
 ) -> Generator[Progress, None, tuple[Completion, int | None]]:
-    """Turn the text of a model into progress; return the completion and when it started."""
+    """Convertir el texto de un modelo en progreso.
+
+    Devuelve la respuesta completa y los milisegundos que tardó en empezar a
+    escribir, `None` si no escribió nada.
+    """
     text, phases, started = "", -1, None
     while True:
         try:
@@ -122,9 +145,10 @@ def _watch(
 def _ask(
     request: EstimationRequest, model: str, system: str, messages: list[Message], t0: float
 ) -> Generator[Progress, None, Answer]:
-    """Ask until the answer is good, at most `LLM_REPAIRS` times more than once.
+    """Preguntar hasta que la respuesta sea buena: una vez y, como mucho, `LLM_REPAIRS` más.
 
-    When the attempts run out, the last answer is taken if it is usable.
+    Cuando se acaban los intentos, la última respuesta se acepta si se puede usar; si
+    no, `LLMServiceError`. Se anota el gasto de todos los intentos.
     """
     completions, costs, first_token_ms = (), (), None
     last = get_settings().llm_repairs + 1
@@ -138,7 +162,7 @@ def _ask(
         )
         first_token_ms = started if attempt == 1 else first_token_ms
         cost = completion_cost(completion, model)
-        record_spend(cost, model=completion.model or model)  # a rejected answer is paid for too
+        record_spend(cost, model=completion.model or model)  # las rechazadas también se pagan
         completions, costs = (*completions, completion), (*costs, cost)
 
         estimation, problems = read(completion.text, request)
@@ -153,7 +177,7 @@ def _ask(
 
 
 # ---------------------------------------------------------------------------
-# The pipeline
+# El pipeline
 # ---------------------------------------------------------------------------
 
 
@@ -161,7 +185,11 @@ def _result(
     request: EstimationRequest, version: str, estimation: Estimation, model: str, t0: float,
     **metrics: Any,
 ) -> dict[str, Any]:  # fmt: skip
-    """What a request reports: the estimation, the prompt that produced it and what it cost."""
+    """Lo que informa una petición: la estimación, el prompt que la produjo y lo que costó.
+
+    Las métricas que no se pasan valen lo que en una respuesta sin llamar al modelo.
+    También las escribe en el log.
+    """
     metrics = {
         "prompt_version": version,
         "model": model,
@@ -182,28 +210,37 @@ def _result(
     return {"text": render(estimation, request), "estimation": estimation, **metrics}
 
 
-def _total(costs: tuple[float | None, ...]) -> float | None:
-    """The sum of some costs; unknown as soon as one of them is."""
+def total(costs: tuple[float | None, ...]) -> float | None:
+    """La suma de unos costes; desconocida (`None`) en cuanto lo es uno de ellos."""
     return None if None in costs else round(sum(costs), 8)
 
 
 def _spent(answer: Answer, searched: tuple[float | None, ...]) -> dict[str, Any]:
-    """The metrics of an answer, with every attempt added up, and the cost of the search before it."""
+    """Las métricas de una respuesta, con todos sus intentos sumados.
+
+    El coste incluye el de la búsqueda en la cache semántica que la precedió.
+    """
     return {
         "finish_reason": answer.completions[-1].finish_reason,
         "attempts": len(answer.completions),
         "input_tokens": sum(c.input_tokens for c in answer.completions),
         "output_tokens": sum(c.output_tokens for c in answer.completions),
-        "cost_usd": _total(searched + answer.costs),
+        "cost_usd": total(searched + answer.costs),
         "first_token_ms": answer.first_token_ms,
         "warnings": list(answer.warnings),
     }
 
 
-def _pipeline(
+def answer_messages(
     request: EstimationRequest, version: str, system: str, messages: list[Message],
-    masked: dict[str, int],
+    masked: dict[str, int], *, by_meaning: bool = True,
 ) -> Pipeline:  # fmt: skip
+    """Responder al último de unos mensajes.
+
+    La cache exacta se aplica siempre, porque su clave cubre todo el intercambio.
+    La semántica solo compara descripciones, así que únicamente sirve para una
+    pregunta sin nada delante: `by_meaning` dice si esta lo es.
+    """
     asked, t0 = get_settings().llm_model, time.perf_counter()
 
     def question(*messages: Message) -> str:
@@ -217,33 +254,36 @@ def _pipeline(
             cache_hit=True, cache=kind, first_token_ms=_elapsed_ms(t0), masked=masked, **metrics,
         )  # fmt: skip
 
-    # The cheapest first: an exact match is free, so not even the budget is checked.
-    key = question(user := messages[0])
+    # Primero lo más barato: una coincidencia exacta es gratis, ni siquiera se mira el presupuesto.
+    key = question(*messages)
     if stored := cache.read(key):
         result = reuse(stored, "exact")
         yield result["text"]
         return result
 
     check_budget()
-    moderate(request)  # a cached question already went through it
+    moderate(request)  # una pregunta en cache ya pasó por aquí
 
-    # All that shapes the answer except the description, which is compared by its meaning.
-    bucket = question({**user, "content": user["content"].replace(request.description, "")})
-    found = semantic_cache.lookup(bucket, request.description)
+    # Todo lo que da forma a la respuesta salvo la descripción, que se compara por su significado.
+    bucket, found = "", semantic_cache.Lookup()
+    if by_meaning:
+        user = messages[-1]
+        bucket = question({**user, "content": user["content"].replace(request.description, "")})
+        found = semantic_cache.lookup(bucket, request.description)
     for cost in found.costs:
         record_spend(cost)
     if found.hit:
-        cache.write(key, found.hit.answer)  # the next time, this wording is an exact match
+        cache.write(key, found.hit.answer)  # la próxima vez, este texto será un acierto exacto
         result = reuse(
             found.hit.answer, "semantic",
-            similarity=found.hit.similarity, cost_usd=_total(found.costs),
+            similarity=found.hit.similarity, cost_usd=total(found.costs),
         )  # fmt: skip
         yield result["text"]
         return result
 
     answer = yield from _ask(request, asked, system, messages, t0)
-    model = answer.completions[-1].model or asked  # the fallback may have answered
-    if not answer.warnings:  # one that could be better deserves another try
+    model = answer.completions[-1].model or asked  # puede haber respondido el modelo de reserva
+    if not answer.warnings:  # una mejorable merece otro intento
         stored = {"estimation": answer.estimation.model_dump(mode="json"), "model": model}
         cache.write(key, stored)
         semantic_cache.store(bucket, request.description, found.vector, stored)
@@ -255,27 +295,28 @@ def _pipeline(
 
 
 class EstimationStream:
-    """The progress of an estimation and, at the end, its text.
+    """El progreso de una estimación y, al final, su texto.
 
-    Once iterated to the end, `result` holds the dict `generate_estimation` returns.
+    Una vez iterado hasta el final, `result` contiene el diccionario que devuelve
+    `generate_estimation`; antes es `None`.
     """
 
     def __init__(self, pipeline: Pipeline) -> None:
         self._pipeline = pipeline
         self.result: dict[str, Any] | None = None
 
-    def __iter__(self) -> Iterator[Progress | str]:
+    def __iter__(self) -> Iterator[Step]:
         self.result = yield from self._pipeline
 
 
 def stream_estimation(
     request: EstimationRequest, version: str = DEFAULT_VERSION
 ) -> EstimationStream:
-    """Stream the estimation of a request.
+    """La estimación de una petición en streaming.
 
-    The request is screened and the prompt rendered here, so a refused request
-    or an unknown version fails before any event is sent. Nothing reaches the
-    provider until the stream is iterated.
+    La petición se filtra y el prompt se escribe aquí, así que una petición
+    rechazada o una versión desconocida fallan antes de enviar ningún evento. Al
+    proveedor no le llega nada hasta que se itera el stream.
     """
     request, masked = screen(request)
     system, user = render_estimation_prompt(request, version)
@@ -288,14 +329,18 @@ def stream_estimation(
         description_chars=len(request.description),
     )
     return EstimationStream(
-        _pipeline(request, version, system, [{"role": "user", "content": user}], masked)
+        answer_messages(request, version, system, [{"role": "user", "content": user}], masked)
     )
 
 
 def generate_estimation(
     request: EstimationRequest, version: str = DEFAULT_VERSION
 ) -> dict[str, Any]:
-    """Estimate the project of a request with the given version of the prompt."""
+    """Estimar el proyecto de una petición con la versión indicada del prompt.
+
+    Consume un `stream_estimation` entero y devuelve su resultado: el texto, la
+    estimación como datos y las métricas.
+    """
     stream = stream_estimation(request, version)
     for _ in stream:
         pass

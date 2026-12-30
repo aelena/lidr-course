@@ -1,15 +1,15 @@
-"""What the model writes: an estimation as data.
+"""Lo que escribe el modelo: una estimación como datos.
 
-`Estimation` is both the contract the provider is forced to fill and the object
-the API returns. They differ in what is computed: the model sizes the phases
-and says which profile does each; rates, costs and totals are worked out here.
-The model never adds, so it cannot add wrong.
+`Estimation` es a la vez el contrato que el proveedor está obligado a rellenar y el
+objeto que devuelve la API. Se diferencian en lo que se calcula: el modelo da el
+tamaño de las fases y dice qué perfil hace cada una; las tarifas, los costes y los
+totales salen de aquí. El modelo nunca suma, así que no puede sumar mal.
 """
 
 from enum import StrEnum
 from typing import Annotated, Literal, NamedTuple, Self
 
-from pydantic import AfterValidator, BaseModel, Field, computed_field, model_validator
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, computed_field, model_validator
 
 
 class Profile(StrEnum):
@@ -19,7 +19,7 @@ class Profile(StrEnum):
     ANALYSIS = "analysis"
 
 
-# EUR per hour, excluding VAT. The prompt quotes this table; nothing else defines a price.
+# EUR por hora, sin IVA. El prompt cita esta tabla; ningún otro sitio define un precio.
 RATES: dict[Profile, int] = {
     Profile.DEVELOPMENT: 55,
     Profile.DESIGN: 45,
@@ -28,7 +28,7 @@ RATES: dict[Profile, int] = {
 }
 
 
-# What each profile does, for the prompt.
+# Lo que hace cada perfil, para el prompt.
 PROFILES: dict[Profile, str] = {
     Profile.DEVELOPMENT: "Any programming: backend, web, mobile, deployment.",
     Profile.DESIGN: "UI/UX design.",
@@ -38,11 +38,12 @@ PROFILES: dict[Profile, str] = {
 
 
 class Limits(NamedTuple):
-    """What a level of detail allows or demands: the prompt asks for it, the output guard checks it."""
+    """Lo que un nivel de detalle permite o exige: el prompt lo pide y el guardrail de salida
+    lo comprueba."""
 
     summary_phases: int = 5
     detailed_risks: int = 3
-    estimable_pct: int = 30  # below this confidence there are no figures to show
+    estimable_pct: int = 30  # por debajo de esta confianza no hay cifras que enseñar
 
 
 LIMITS = Limits()
@@ -60,8 +61,8 @@ def _positive(number: int) -> int:
     return number
 
 
-# Validators, not `min_length` or `ge`: those keywords would travel in the JSON
-# schema, and providers reject a strict schema with keywords they do not support.
+# Validadores, y no `min_length` o `ge`: esas palabras clave viajarían en el JSON schema,
+# y los proveedores rechazan un schema estricto con palabras clave que no admiten.
 Prose = Annotated[str, AfterValidator(_written)]
 Count = Annotated[int, AfterValidator(_positive)]
 
@@ -87,7 +88,12 @@ class Risk(BaseModel):
 
 
 class Estimation(BaseModel):
-    """The estimation of a software project."""
+    """La estimación de un proyecto de software."""
+
+    # La descripción del schema la lee el modelo: es parte del prompt, no documentación.
+    model_config = ConfigDict(
+        json_schema_extra={"description": "The estimation of a software project."}
+    )
 
     language: Literal["es", "en"] = Field(
         description="Language of the estimation: that of the project description, or en."
@@ -107,7 +113,7 @@ class Estimation(BaseModel):
 
     @model_validator(mode="after")
     def in_range(self) -> Self:
-        # With nothing to estimate there is no team and no duration to ask for.
+        # Si no hay nada que estimar, no hay equipo ni duración que pedir.
         if self.phases and not self.team.strip():
             raise ValueError("team must not be blank")
         if self.phases and not 1 <= self.weeks_min <= self.weeks_max:
@@ -127,19 +133,19 @@ class Estimation(BaseModel):
         return sum(phase.cost_eur for phase in self.phases)
 
     def at(self, level: str) -> Self:
-        """The estimation with only what a level of detail includes."""
+        """La estimación solo con lo que incluye un nivel de detalle."""
         if level == "detailed":
             return self
         phases = [phase.model_copy(update={"assumptions": []}) for phase in self.phases]
         return self.model_copy(update={"phases": phases, "risks": []})
 
     def as_written(self) -> str:
-        """The JSON as the model writes it: without what is computed."""
+        """El JSON tal como lo escribe el modelo: sin lo que se calcula."""
         return self.model_dump_json(exclude_computed_fields=True)
 
 
 class Example(BaseModel):
-    """A past project of the agency, and the estimation it got."""
+    """Un proyecto anterior de la agencia y la estimación que recibió."""
 
     description: str
     estimation: Estimation

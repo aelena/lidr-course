@@ -5,12 +5,15 @@ from fastapi import FastAPI
 
 from app.config import configure_logging, get_settings
 from app.problems import install_problem_handlers
-from app.routers import estimations
+from app.routers import estimations, sessions
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application startup and shutdown lifecycle."""
+    """El ciclo de vida de la aplicación.
+
+    Al arrancar configura el log y deja en él la configuración en uso; al parar, lo anota.
+    """
     configure_logging()
     log = structlog.get_logger()
     settings = get_settings()
@@ -36,6 +39,7 @@ app = FastAPI(
 )
 install_problem_handlers(app)
 app.include_router(estimations.router)
+app.include_router(sessions.router)
 
 
 @app.get("/health", tags=["health"], summary="Service status")

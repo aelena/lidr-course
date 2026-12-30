@@ -1,7 +1,7 @@
-"""The contract between a client and the service.
+"""El contrato entre un cliente y el servicio.
 
-A request is a project in the user's words and three bounded choices. The
-user describes; the prompt is written by the service, from these fields.
+Una petición es un proyecto con las palabras del usuario y tres opciones cerradas.
+El usuario describe; el prompt lo escribe el servicio a partir de estos campos.
 """
 
 from datetime import date
@@ -11,6 +11,9 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, Field, StringConstraints
 
 from app.schemas.result import Estimation
+from app.schemas.review import ReviewTrace
+from app.sessions import ProjectMetadata
+from app.tiers import Tier
 
 
 class ProjectType(StrEnum):
@@ -32,7 +35,7 @@ class OutputFormat(StrEnum):
     NARRATIVE = "narrative"
 
 
-# Surrounding whitespace is dropped before measuring: twenty spaces describe nothing.
+# Los espacios de los extremos se quitan antes de medir: veinte espacios no describen nada.
 Description = Annotated[
     str, StringConstraints(strip_whitespace=True, min_length=20, max_length=2000)
 ]
@@ -43,7 +46,7 @@ Notes = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, ma
 
 
 class ReferenceProject(BaseModel):
-    """A finished project the client or the agency sees as similar to the one to estimate."""
+    """Un proyecto terminado que el cliente o la agencia ven parecido al que se estima."""
 
     name: Name
     hours: int = Field(gt=0, description="Hours it took.")
@@ -63,8 +66,30 @@ class EstimationRequest(BaseModel):
     )
 
 
+# Un mensaje de una conversación puede ser el acta de una reunión o solo "sin pagos".
+Transcript = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=3, max_length=20_000)
+]
+
+
+class TurnRequest(EstimationRequest):
+    """Un mensaje de una conversación, con las opciones con las que se escribe su estimación."""
+
+    description: Transcript = Field(
+        description="What the client says now: the project, or what changes in it."
+    )
+    tier: Tier | None = Field(
+        default=None,
+        description="Who will read the estimation. Null: it is worked out from the conversation.",
+    )
+    review: bool = Field(
+        default=False,
+        description="Have an independent critic audit the estimation, and rewrite it if needed.",
+    )
+
+
 class CallMetrics(BaseModel):
-    """What a call to the model reports besides its text."""
+    """Lo que se informa de una llamada al modelo además de su texto."""
 
     prompt_version: str = Field(description="Version of the prompt that produced the estimation.")
     model: str = Field(description="The model that answered: the fallback, if it stepped in.")
@@ -122,10 +147,77 @@ class EstimationResponse(CallMetrics):
 
 
 class StreamSummary(CallMetrics):
-    """The data of the `done` event: the estimation as data and its metrics."""
+    """Los datos del evento `done`: la estimación como datos y sus métricas."""
 
     estimation: Estimation
     first_token_ms: int | None = Field(description="Time until the model started writing.")
+
+
+class AttachmentInfo(BaseModel):
+    """Lo que se hizo con un archivo."""
+
+    name: str
+    route: Literal["extract", "upload"] = Field(
+        description="Its text travels in the prompt, or the model reads the file itself."
+    )
+    chars: int = Field(description="Characters of text read from it.")
+    truncated: bool = Field(description="It was longer than MAX_ATTACHMENT_CHARS: the rest is unread.")
+
+
+class SessionCreated(BaseModel):
+    session_id: str = Field(description="Identifies the conversation in every later request.")
+
+
+class AudienceInfo(BaseModel):
+    """Para quién se escribió la última estimación y por qué."""
+
+    tier: Tier
+    rule: str = Field(
+        description=(
+            "What decided it: `explicit` (the request asked for it), the name of a rule, "
+            "`inherited` (the previous turn) or `default`."
+        )
+    )
+
+
+class SessionState(SessionCreated):
+    """Una conversación tal como la recuerda el servicio."""
+
+    turns: int = Field(description="Messages answered so far.")
+    turns_in_history: int = Field(description="Those that still travel to the model.")
+    max_turns: int = Field(description="MAX_TURNS: the size of that window.")
+    project_metadata: ProjectMetadata = Field(
+        description="The facts of the project, which outlive the turns they came from."
+    )
+    audience: AudienceInfo
+    documents: list[AttachmentInfo] = Field(description="The attachments, sent with every turn.")
+    agreements: list[str] = Field(
+        description=(
+            "Sentences of the client kept word for word after their turn left the window: "
+            "signed contracts, closed budgets, regulations."
+        )
+    )
+    summary: str | None = Field(
+        description="What is left of the other turns that no longer travel. Null until one leaves."
+    )
+
+
+class TurnOutcome(BaseModel):
+    session: SessionState = Field(description="The conversation after this turn.")
+    memory_updated: bool = Field(
+        description="False when the facts could not be extracted: they stay as they were."
+    )
+    review: ReviewTrace | None = Field(
+        default=None, description="What the critic found in each round. Null without a review."
+    )
+
+
+class TurnResponse(EstimationResponse, TurnOutcome):
+    """La estimación de un turno. Su coste incluye extraer los hechos."""
+
+
+class TurnSummary(StreamSummary, TurnOutcome):
+    """Los datos del evento `done` de un turno."""
 
 
 class ContextExample(BaseModel):
@@ -136,7 +228,7 @@ class ContextExample(BaseModel):
 
 
 class PromptContext(BaseModel):
-    """What a request with these choices sends to the model before the description."""
+    """Lo que una petición con estas opciones envía al modelo antes de la descripción."""
 
     provider: str
     model: str
@@ -149,7 +241,7 @@ class PromptContext(BaseModel):
 
 
 class Usage(BaseModel):
-    """The day's spend of the service against its daily budget."""
+    """El gasto del día del servicio frente a su presupuesto diario."""
 
     day: date = Field(description="The UTC day the spend belongs to.")
     spent_usd: float = Field(description="Cost of the calls made so far today.")

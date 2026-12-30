@@ -1,1 +1,1 @@
-"""Request and response schemas of the HTTP API."""
+"""Schemas de las peticiones y respuestas de la API HTTP."""

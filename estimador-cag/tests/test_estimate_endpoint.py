@@ -1,4 +1,4 @@
-"""POST /estimate: a typed request in, the estimation and the prompt version out."""
+"""POST /estimate: entra una petición tipada, salen la estimación y la versión del prompt."""
 
 import pytest
 
@@ -30,7 +30,7 @@ RESULT = {
 
 @pytest.fixture
 def generated(monkeypatch):
-    """Replace the LLM service and record what the endpoint passed to it."""
+    """Sustituir el servicio del LLM y anotar lo que le pasó el endpoint."""
     calls = []
 
     def fake_generate(request, version):
@@ -41,7 +41,7 @@ def generated(monkeypatch):
     return calls
 
 
-# --- the contract ----------------------------------------------------------------
+# --- el contrato -----------------------------------------------------------------
 
 
 def test_returns_the_estimation_and_the_version_of_its_prompt(client, generated, make_request):
@@ -99,7 +99,7 @@ def test_the_openapi_document_lists_the_choices_of_each_field(client):
     assert set(schemas["EstimationResponse"]["required"]) >= {"text", "estimation", "prompt_version"}
 
 
-# --- what reaches the model --------------------------------------------------------
+# --- lo que llega al modelo --------------------------------------------------------
 
 
 def test_the_prompt_travels_as_a_system_and_a_user_message(client, model, make_request):
@@ -168,7 +168,7 @@ def test_an_invalid_reference_project_is_pointed_at(client, model):
     assert model.calls == []
 
 
-# --- the version of the prompt -----------------------------------------------------
+# --- la versión del prompt ---------------------------------------------------------
 
 
 def test_the_prompt_version_is_chosen_in_the_query(client, model, make_request):
@@ -204,7 +204,7 @@ def test_the_openapi_document_lists_the_prompt_versions(client):
     assert "PromptVersion" in str(version["schema"])
 
 
-# --- failures ----------------------------------------------------------------------
+# --- los fallos --------------------------------------------------------------------
 
 
 def test_a_provider_failure_is_a_502_problem(client, monkeypatch):
@@ -265,3 +265,14 @@ def test_the_context_of_another_version_shows_its_prompt_and_its_examples(client
 def test_the_context_calls_no_model(client, model):
     assert client.get(CONTEXT).status_code == 200
     assert model.calls == []
+
+
+def test_the_context_of_a_conversation_ends_with_its_facts(client, model):
+    session_id = client.post("/api/v1/sessions").json()["session_id"]
+    client.post(f"/api/v1/sessions/{session_id}/estimate", data={"transcript": "Una web de reservas."})
+
+    alone = client.get(CONTEXT).json()["system_prompt"]
+    within = client.get(CONTEXT, params={"session_id": session_id}).json()["system_prompt"]
+
+    assert within.startswith(alone) and "Team: 3 people" in within[len(alone):]
+    assert client.get(CONTEXT, params={"session_id": "nope"}).status_code == 404

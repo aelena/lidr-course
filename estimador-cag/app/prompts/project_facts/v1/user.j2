@@ -1,0 +1,19 @@
+<notes>
+{{ metadata.model_dump_json() }}
+</notes>
+
+<client_message>
+{{ message }}
+</client_message>
+
+{% for document in documents %}
+<document name="{{ document.name }}">
+{{ document.text[:excerpt] }}
+</document>
+
+{% endfor %}
+<estimation>
+{{ estimation.as_written() }}
+</estimation>
+
+What changes in the notes after this turn?
