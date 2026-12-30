@@ -414,7 +414,7 @@ async def test_after_a_failure_the_conversation_is_as_it_was(api, say, model, pa
 
 
 async def test_two_messages_at_once_do_not_mix(api, say, model):
-    with sessions.get(say.id).turn():
+    with sessions.turn(say.id):
         response = await say()
 
     assert response.status_code == 409
@@ -432,7 +432,7 @@ async def test_many_conversations_at_once_keep_their_own_thread(api, model):
     await asyncio.gather(*(talk(n, session_id) for n, session_id in enumerate(ids)))
 
     for n, session_id in enumerate(ids):
-        said = [turn.user for turn in sessions.get(session_id).history._turns]
+        said = [turn.user for turn in sessions.get(session_id).history.turns]
         assert said == [f"Proyecto {n}, turno {turn}" for turn in range(3)]
 
 

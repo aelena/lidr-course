@@ -88,7 +88,7 @@ def estimate_in_session(
     The answer is the one of `/estimate` plus `session`, the conversation after
     this turn. If anything fails, the conversation stays as it was.
     """
-    return TurnResponse(**estimate_turn(sessions.get(session_id), request, files, prompt_version))
+    return TurnResponse(**estimate_turn(session_id, request, files, prompt_version))
 
 
 @router.post("/{session_id}/estimate/stream", response_class=EventSourceResponse)
@@ -105,7 +105,7 @@ def stream_in_session(
     the `session` of the `done` event.
     """
     yield from sse_events(
-        lambda: stream_turn(sessions.get(session_id), request, files, prompt_version),
+        lambda: stream_turn(session_id, request, files, prompt_version),
         http_request.url.path,
         TurnSummary,
     )

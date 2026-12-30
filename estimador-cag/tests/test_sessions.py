@@ -1,5 +1,7 @@
 """The state of a conversation: the window, the memory and the store. No model, no HTTP."""
 
+from dataclasses import replace
+
 import pytest
 
 from app.sessions import (
@@ -39,7 +41,7 @@ def change(**fields) -> ProjectUpdate:
 def test_the_window_keeps_the_last_turns_and_always_the_system_prompt(turns):
     history = ConversationHistory(6)
     for n in range(turns):
-        history.append(f"q{n}", f"a{n}")
+        history = history.appended(f"q{n}", f"a{n}")
 
     system, *messages = history.to_messages_list("SYSTEM")
 
@@ -50,8 +52,7 @@ def test_the_window_keeps_the_last_turns_and_always_the_system_prompt(turns):
 
 
 def test_the_system_prompt_is_the_one_of_each_call():
-    history = ConversationHistory(1)
-    history.append("q", "a")
+    history = ConversationHistory(1).appended("q", "a")
 
     first, second = (history.to_messages_list(s) for s in ("before", "after"))
 
@@ -125,12 +126,30 @@ def store(clock, monkeypatch, spending):
 
 def test_each_conversation_has_its_own_state(store):
     one, other = store.create(), store.create()
-    one.history.append("q", "a")
-    one.documents["a.pdf"] = Document("a.pdf", "texto")
+    after = store.save(
+        replace(one, history=one.history.appended("q", "a")).with_documents([Document("a.pdf", "texto")])
+    )
 
     assert one.session_id != other.session_id
-    assert store.get(one.session_id) is one
-    assert other.is_blank and not one.is_blank
+    assert store.get(one.session_id) is after and not after.is_blank
+    assert store.get(other.session_id).is_blank
+
+
+def test_a_transition_leaves_the_state_it_starts_from_alone():
+    before = Session(ConversationHistory(1).appended("q0", "a0"))
+
+    after = replace(
+        before.with_documents([Document("a.pdf", "texto")]), history=before.history.appended("q1", "a1")
+    )
+
+    assert ([t.user for t in before.history.turns], before.documents) == (["q0"], {})
+    assert ([t.user for t in after.history.turns], [*after.documents]) == (["q1"], ["a.pdf"])
+
+
+def test_the_last_version_of_a_document_wins():
+    versions = [Document("a.pdf", "uno"), Document("a.pdf", "dos")]
+
+    assert Session(ConversationHistory(6)).with_documents(versions).documents["a.pdf"].text == "dos"
 
 
 def test_an_unknown_conversation_is_an_error(store):
@@ -160,10 +179,23 @@ def test_creating_conversations_clears_the_expired_ones(store, clock):
     assert len(store) == 1
 
 
-def test_a_conversation_answers_one_message_at_a_time():
-    session = Session(ConversationHistory(6))
+def test_a_conversation_answers_one_message_at_a_time(store):
+    one, other = store.create().session_id, store.create().session_id
 
-    with session.turn(), pytest.raises(SessionBusyError), session.turn():
+    with store.turn(one), store.turn(other):  # each one has its own turn
+        with pytest.raises(SessionBusyError), store.turn(one):
+            pass
+        with pytest.raises(SessionBusyError), store.turn(one):  # the refused one released nothing
+            pass
+    with store.turn(one):  # released at the end
         pass
-    with session.turn():  # released, also after the error
-        pass
+
+
+def test_a_turn_that_does_not_save_changes_nothing(store):
+    session = store.create()
+
+    with pytest.raises(RuntimeError), store.turn(session.session_id) as held:
+        held.with_documents([Document("a.pdf", "texto")])
+        raise RuntimeError
+
+    assert store.get(session.session_id) is session

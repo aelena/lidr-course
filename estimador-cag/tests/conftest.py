@@ -198,6 +198,7 @@ def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
         config.args == config.getini("testpaths")
         and not config.option.keyword
         and not config.option.markexpr
+        and not config.option.ignore
     )
     if exitstatus != 0 or not whole_suite or RUN_LLM_EVAL:
         return

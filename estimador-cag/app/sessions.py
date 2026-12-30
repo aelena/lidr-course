@@ -1,28 +1,37 @@
-"""What the service remembers of a conversation.
+"""Lo que el servicio recuerda de una conversación.
 
-Three things, kept apart because they age differently:
+Son tres cosas, separadas porque envejecen de forma distinta:
 
-- **History**: the last turns, word for word. It is what travels in `messages`,
-  so it is bounded: past `MAX_TURNS` the oldest turn is forgotten.
-- **Memory** (`ProjectMetadata`): the facts of the project in hand. It is small,
-  it is rewritten after every turn and it outlives the turns it came from.
-- **Documents**: the text of the attachments. Inside a turn they would travel
-  once per turn in the window and then be lost; here they travel once, always.
+- **Historial** (`ConversationHistory`): los últimos turnos, palabra por palabra.
+  Es lo que viaja en `messages`, así que está acotado: al pasar de `MAX_TURNS`
+  se olvida el turno más antiguo.
+- **Memoria** (`ProjectMetadata`): los hechos del proyecto en curso. Es pequeña,
+  se reescribe tras cada turno y sobrevive a los turnos de los que salió.
+- **Documentos**: el texto de los adjuntos. Dentro de un turno viajarían una vez
+  por cada turno de la ventana y después se perderían; aquí viajan una vez, siempre.
 
-Everything lives in a dictionary of this process, on purpose: in this phase a
-conversation is a working session, losing it costs a few messages, and there is
-no second process to share it with. The price is that a restart forgets every
-conversation and that the API must run with one worker. `SessionStore` is the
-only place that would change to keep them in Redis or in a database.
+El módulo sigue el patrón puro/impuro:
+
+- **Núcleo puro.** El estado es inmutable. Un turno no modifica una `Session`:
+  produce otra. Las transiciones (`appended`, `updated`, `with_documents`) son
+  funciones de sus argumentos y se prueban sin dobles.
+- **Borde impuro.** `SessionStore` es el único sitio con estado mutable, reloj,
+  cerrojo y log: entrega una foto de la conversación y guarda la siguiente.
+
+Todo vive en un diccionario de este proceso, a propósito: en esta fase una
+conversación es una sesión de trabajo, perderla cuesta unos pocos mensajes y no
+hay un segundo proceso con el que compartirla. El precio es que un reinicio olvida
+todas las conversaciones y que la API tiene que ejecutarse con un solo worker.
+Para guardarlas en Redis o en una base de datos solo habría que cambiar
+`SessionStore`.
 """
 
 import time
-from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from threading import Lock
-from typing import NamedTuple
+from typing import NamedTuple, Self
 from uuid import uuid4
 
 import structlog
@@ -37,7 +46,7 @@ NAME_LIMIT, SCOPE_LIMIT = 120, 2000
 
 
 class SessionNotFoundError(LookupError):
-    """No live conversation has that identifier."""
+    """Ninguna conversación viva tiene ese identificador."""
 
     def __init__(self, session_id: str) -> None:
         super().__init__(
@@ -47,14 +56,14 @@ class SessionNotFoundError(LookupError):
 
 
 class SessionBusyError(Exception):
-    """The previous message of the conversation is still being answered."""
+    """Todavía se está respondiendo al mensaje anterior de la conversación."""
 
     def __init__(self) -> None:
         super().__init__("The previous message of this conversation is still being answered.")
 
 
 # ---------------------------------------------------------------------------
-# Memory: what is known about the project
+# Núcleo puro · Memoria: lo que se sabe del proyecto
 # ---------------------------------------------------------------------------
 
 
@@ -112,123 +121,170 @@ class ProjectMetadata(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# History: the last turns
+# Núcleo puro · Historial: los últimos turnos
 # ---------------------------------------------------------------------------
 
 
 class Turn(NamedTuple):
+    """Un turno: lo que dijo el cliente y la respuesta que recibió."""
+
     user: str
     assistant: str
 
 
+@dataclass(frozen=True)
 class ConversationHistory:
-    """The last `max_turns` turns, a turn being what the client said and the answer."""
+    """Los últimos `max_turns` turnos de una conversación.
 
-    def __init__(self, max_turns: int) -> None:
-        # Whole turns, so the window can never start with an answer to nothing.
-        self._turns: deque[Turn] = deque(maxlen=max_turns)
-        self.total = 0  # turns so far, forgotten ones included
+    Guarda turnos enteros y no mensajes sueltos, así que la ventana nunca puede
+    empezar con una respuesta a una pregunta que ya no está.
+    """
+
+    max_turns: int
+    turns: tuple[Turn, ...] = ()
+    total: int = 0  # turnos hasta ahora, incluidos los olvidados
 
     def __len__(self) -> int:
-        return len(self._turns)
+        return len(self.turns)
 
-    @property
-    def max_turns(self) -> int:
-        return self._turns.maxlen
-
-    def append(self, user: str, assistant: str) -> None:
-        self._turns.append(Turn(user, assistant))
-        self.total += 1
+    def appended(self, user: str, assistant: str) -> Self:
+        """El historial con un turno más; si no cabe, sin el más antiguo."""
+        turns = (*self.turns, Turn(user, assistant))[-self.max_turns :]
+        return replace(self, turns=turns, total=self.total + 1)
 
     def to_messages_list(self, system: str) -> list[Message]:
-        """The `messages` of the next call, up to the new question.
+        """Los `messages` de la próxima llamada, hasta la nueva pregunta.
 
-        The system prompt is not part of the window: it is written again for
-        each call, from the memory of that moment, so it can never be the one
-        that gets discarded.
+        El system prompt no forma parte de la ventana: se vuelve a escribir en
+        cada llamada a partir de la memoria de ese momento, así que nunca puede
+        ser lo que se descarta.
         """
         return [
             {"role": "system", "content": system},
             *(
                 {"role": role, "content": content}
-                for turn in self._turns
+                for turn in self.turns
                 for role, content in turn._asdict().items()
             ),
         ]
 
 
 # ---------------------------------------------------------------------------
-# The conversation
+# Núcleo puro · La conversación
 # ---------------------------------------------------------------------------
 
 
 class Document(NamedTuple):
-    """An attachment, ready to be sent to a model."""
+    """Un adjunto, listo para enviarse a un modelo."""
 
     name: str
-    text: str  # without personal data; empty for a scan
+    text: str  # sin datos personales; vacío si es un escaneado
     truncated: bool = False
-    file_id: str | None = None  # in the Files API of the provider, if it was uploaded
+    file_id: str | None = None  # en la Files API del proveedor, si se subió
 
 
-@dataclass
+@dataclass(frozen=True)
 class Session:
-    """One conversation about one project."""
+    """Una conversación sobre un proyecto, tal como está entre dos turnos."""
 
     history: ConversationHistory
     metadata: ProjectMetadata = field(default_factory=ProjectMetadata)
-    documents: dict[str, Document] = field(default_factory=dict)  # by name: the last version wins
+    documents: Mapping[str, Document] = field(default_factory=dict)  # por nombre
     session_id: str = field(default_factory=lambda: str(uuid4()))
-    used_at: float = 0.0
-    _lock: Lock = field(default_factory=Lock, repr=False)
 
     @property
     def is_blank(self) -> bool:
-        """Nothing in it can change an answer yet."""
+        """Si todavía no hay en ella nada que pueda cambiar una respuesta."""
         return not self.history.total and not self.documents and self.metadata.is_empty
 
-    @contextmanager
-    def turn(self) -> Iterator[None]:
-        """Hold the conversation while one message is answered: two at once would
-        each be answered without the other."""
-        if not self._lock.acquire(blocking=False):
-            raise SessionBusyError
-        try:
-            yield
-        finally:
-            self._lock.release()
+    def with_documents(self, documents: Iterable[Document]) -> Self:
+        """La conversación con más documentos; de dos con el mismo nombre queda el último."""
+        return replace(self, documents={**self.documents, **{d.name: d for d in documents}})
+
+
+# ---------------------------------------------------------------------------
+# Borde impuro · Las conversaciones vivas
+# ---------------------------------------------------------------------------
+
+
+class Kept(NamedTuple):
+    """Una conversación guardada y la última vez que se usó."""
+
+    session: Session
+    used_at: float
 
 
 class SessionStore:
-    """The live conversations of this process. One nobody uses for
-    `SESSION_TTL_SECONDS` is dropped, so the dictionary does not grow for ever."""
+    """Las conversaciones vivas de este proceso, y el único estado que cambia.
+
+    Quien la usa recibe valores inmutables: `get` da una foto, `turn` la reserva
+    mientras se responde un mensaje y `save` pone la siguiente en su lugar. La que
+    nadie usa durante `SESSION_TTL_SECONDS` se descarta, para que el diccionario no
+    crezca sin fin.
+    """
 
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock, self._lock = clock, Lock()
-        self._sessions: dict[str, Session] = {}
+        self._kept: dict[str, Kept] = {}
+        self._busy: set[str] = set()
 
     def __len__(self) -> int:
-        return len(self._sessions)
+        return len(self._kept)
 
-    def _drop_expired(self) -> None:
-        oldest = self._clock() - get_settings().session_ttl_seconds
-        self._sessions = {key: s for key, s in self._sessions.items() if s.used_at > oldest}
+    def clear(self) -> None:
+        """Olvidarlo todo, como hace un reinicio."""
+        with self._lock:
+            self._kept = {}
+
+    def _put(self, session: Session) -> Session:
+        """Guardar una conversación como recién usada y soltar las caducadas."""
+        now = self._clock()
+        oldest = now - get_settings().session_ttl_seconds
+        self._kept = {key: kept for key, kept in self._kept.items() if kept.used_at > oldest}
+        self._kept[session.session_id] = Kept(session, now)
+        return session
+
+    def _take(self, session_id: str) -> Session:
+        kept = self._kept.get(session_id)
+        if kept is None or kept.used_at <= self._clock() - get_settings().session_ttl_seconds:
+            raise SessionNotFoundError(session_id)
+        return self._put(kept.session)
 
     def create(self) -> Session:
-        session = Session(ConversationHistory(get_settings().max_turns), used_at=self._clock())
+        """Empezar una conversación vacía."""
         with self._lock:
-            self._drop_expired()
-            self._sessions[session.session_id] = session
+            session = self._put(Session(ConversationHistory(get_settings().max_turns)))
         log.info("session_created", session_id=session.session_id, live_sessions=len(self))
         return session
 
     def get(self, session_id: str) -> Session:
+        """La conversación tal como está ahora; `SessionNotFoundError` si ya no vive."""
         with self._lock:
-            self._drop_expired()
-            if (session := self._sessions.get(session_id)) is None:
-                raise SessionNotFoundError(session_id)
-            session.used_at = self._clock()
-            return session
+            return self._take(session_id)
+
+    def save(self, session: Session) -> Session:
+        """Poner una conversación en el lugar de la que tenía su identificador."""
+        with self._lock:
+            return self._put(session)
+
+    @contextmanager
+    def turn(self, session_id: str) -> Iterator[Session]:
+        """Reservar una conversación mientras se responde un mensaje.
+
+        Dos mensajes a la vez se responderían cada uno sin saber del otro, así
+        que el segundo recibe `SessionBusyError`. Si el turno falla no hay nada que
+        deshacer: solo cambia la conversación quien llama a `save`.
+        """
+        with self._lock:
+            session = self._take(session_id)
+            if session_id in self._busy:
+                raise SessionBusyError
+            self._busy.add(session_id)
+        try:
+            yield session
+        finally:
+            with self._lock:
+                self._busy.discard(session_id)
 
 
 sessions = SessionStore()

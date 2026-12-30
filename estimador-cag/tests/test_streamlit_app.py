@@ -293,7 +293,7 @@ def test_a_new_conversation_starts_from_nothing(app, model):
 
 def test_when_the_api_has_forgotten_the_conversation_the_page_says_so_and_starts_another(app, model):
     _submit(app)
-    sessions._sessions.clear()  # what a restart of the API does
+    sessions.clear()  # what a restart of the API does
 
     app.run()
 

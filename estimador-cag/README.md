@@ -480,7 +480,21 @@ Lo que la ventana no resuelve: un detalle que no sea ni un hecho de la memoria n
 
 **Todo vive en la memoria del proceso**, en un diccionario. Reiniciar la API olvida las conversaciones, y hay que ejecutarla con un solo *worker*. En esta fase una conversación es una sesión de trabajo y perderla cuesta unos mensajes. Una conversación sin usar caduca a los `SESSION_TTL_SECONDS` (dos horas) para que el diccionario no crezca sin fin. `SessionStore` es el único sitio que habría que cambiar para guardarlas en Redis.
 
-**Un turno que falla no cambia nada.** Si el proveedor cae o un adjunto no se puede leer, la conversación queda como estaba y se puede repetir el mensaje. Dos mensajes a la vez en la misma conversación tampoco se mezclan: el segundo recibe un `409`.
+**Núcleo puro, borde impuro.** `Session` y lo que contiene son inmutables: un turno no modifica una conversación, produce la siguiente.
+
+```mermaid
+flowchart LR
+    A["<b>SessionStore.turn</b><br/><i>impuro: reserva y<br/>entrega una foto</i>"] --> B["Session<br/><i>antes</i>"]
+    B --> C["<b>modelo</b><br/><i>impuro: estima y<br/>extrae los hechos</i>"]
+    B --> D
+    C --> D["<b>advance</b><br/><i>puro: historial, documentos<br/>y memoria nuevos</i>"]
+    D --> E["Session<br/><i>después</i>"]
+    E --> F["<b>SessionStore.save</b><br/><i>impuro: el último efecto</i>"]
+```
+
+Las decisiones (`attach`, `grounded`, `advance`) son funciones de sus argumentos, sin modelo, log ni reloj, y se prueban sin dobles. Los efectos están en `learn`, `_turn` y `SessionStore`.
+
+**Un turno que falla no cambia nada**, porque guardar la conversación es lo último que hace. Si el proveedor cae o un adjunto no se puede leer, la conversación queda como estaba y se puede repetir el mensaje. Dos mensajes a la vez en la misma conversación tampoco se mezclan: el segundo recibe un `409`.
 
 **Las caches siguen funcionando.** La exacta, en cualquier turno, porque su clave incluye la conversación entera. La [semántica](#cache-semántica), solo en el primero y sin adjuntos: compara descripciones, y "sin pagos" no significa lo mismo tras otra conversación.
 
