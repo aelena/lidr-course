@@ -451,7 +451,8 @@ La respuesta es la de `/estimate` más el estado de la conversación:
       { "name": "especificacion.pdf", "route": "extract", "chars": 187, "truncated": false }
     ]
   },
-  "memory_updated": true
+  "memory_updated": true,
+  "observation": {"turn_index": 1, "tokens_in": 2780, "latency_ms": 5400, "cache_hit_kind": "none", "…": "…"}
 }
 ```
 
@@ -540,6 +541,14 @@ El mismo trabajo se cuenta de otra forma a un comité de dirección, a quien lle
 | 7 | Nada de nada | `default`: el prompt no dice nada del lector |
 
 Son reglas y no un modelo porque el resultado se tiene que poder explicar: `session.audience` dice el tier y la regla que lo decidió, y la página lo muestra. La regla 6 evita que un "sin pagos" devuelva el tono neutro a una conversación con un comité.
+
+#### Un turno en cifras
+
+Cada turno que termina bien deja en el log un único evento, `turn_observed`, y el mismo contenido viaja en `observation` dentro de la respuesta: caracteres enviados, mensajes en la ventana, anclas, longitud del resumen, tokens, coste, latencia, cache y tier. Antes estaban repartidos entre varios eventos y había que casarlos por hora y sesión.
+
+- `latency_ms` y `cost_usd` son los del **turno entero**: la estimación, apuntar los hechos y resumir. Es lo que espera y paga el cliente. `estimation_ms` dice qué parte es la estimación.
+- `tokens_in` y `tokens_out` son los de la estimación, sumando sus `attempts`.
+- `attachments_total_chars` cuenta todos los documentos de la conversación, no solo los nuevos, porque viajan en todos los turnos.
 
 #### Revisión crítica
 
@@ -637,7 +646,7 @@ En Windows, Git Bash y PowerShell pueden enviar los acentos en una codificación
 | `POST` | `/api/v1/sessions` | Empieza una conversación y devuelve su `session_id` |
 | `GET` | `/api/v1/sessions/{session_id}` | Lo que recuerda una conversación: hechos del proyecto, documentos y turnos. Solo lectura |
 | `POST` | `/api/v1/sessions/{session_id}/estimate` | Estima el proyecto tras un mensaje más, con adjuntos opcionales (`multipart/form-data`). Admite `?prompt_version=` |
-| `POST` | `/api/v1/sessions/{session_id}/estimate/stream` | El mismo turno en streaming, con los eventos de `/estimate/stream`; el `done` trae además `session` y `memory_updated` |
+| `POST` | `/api/v1/sessions/{session_id}/estimate/stream` | El mismo turno en streaming, con los eventos de `/estimate/stream`; el `done` trae además `session`, `memory_updated` y `observation` |
 | `GET` | `/api/v1/context` | System prompt y ejemplos que envía una petición con las opciones dadas en la query (`project_type`, `detail_level`, `output_format`, `prompt_version`; todas opcionales). Con `session_id`, el del próximo mensaje de esa conversación. Solo lectura, no llama al modelo |
 | `GET` | `/api/v1/usage` | Gasto del día (UTC), presupuesto diario y lo que queda de él (solo lectura) |
 | `GET` | `/health` | Estado del servicio, entorno, proveedor y modelo |

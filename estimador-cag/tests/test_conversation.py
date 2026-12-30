@@ -9,7 +9,7 @@ import pytest
 
 from app.main import app
 from app.prompts.loader import render_estimation_prompt
-from app.services import budget, llm_wrapper, semantic_cache
+from app.services import budget, conversation, llm_wrapper, semantic_cache
 from app.services.llm_wrapper import LLMServiceError
 from app.sessions import sessions
 from tests.conftest import ANSWER, DRAFT, DRAFT_JSON, ESTIMATION, FACTS
@@ -55,6 +55,67 @@ async def state(api, session_id: str) -> dict:
 
 def facts(**changed) -> str:
     return json.dumps(FACTS | changed)
+
+
+# --- el turno en cifras -----------------------------------------------------------------
+
+
+OBSERVED = {
+    "turn_index", "session_id", "enriched_transcript_chars", "attachments_total_chars",
+    "messages_in_window", "anchors_count", "summary_chars", "tokens_in", "tokens_out",
+    "cost_usd", "latency_ms", "cache_hit_kind", "last_resolved_tier",
+}  # fmt: skip
+
+
+async def test_each_turn_leaves_one_event_with_all_its_figures(say, model, monkeypatch):
+    seen = []
+    monkeypatch.setattr(conversation, "log", SimpleNamespace(
+        info=lambda event, **fields: seen.append((event, fields)), warning=lambda *a, **k: None
+    ))  # fmt: skip
+    first = (await say(PADEL, ("spec.pdf", pdf("Integrar con SAP.")))).json()
+    second = (await say("Sin pagos.")).json()
+
+    events_ = [fields for event, fields in seen if event == "turn_observed"]
+    assert events_ == [first["observation"], second["observation"]]
+    assert OBSERVED <= set(events_[0])
+    assert [e["turn_index"] for e in events_] == [1, 2]
+    assert [e["messages_in_window"] for e in events_] == [2, 4]
+
+
+async def test_the_documents_count_in_every_turn_because_they_travel_in_all(say, model):
+    first = (await say(PADEL, ("spec.pdf", pdf("Integrar con SAP.")))).json()["observation"]
+    second = (await say("Sin pagos.")).json()["observation"]
+
+    assert first["attachments_total_chars"] == second["attachments_total_chars"] > 0
+    assert second["enriched_transcript_chars"] == second["attachments_total_chars"] + len("Sin pagos.")
+
+
+async def test_the_figures_of_a_turn_are_those_of_its_response(say, model):
+    body = (await say()).json()
+    seen = body["observation"]
+
+    assert (seen["tokens_in"], seen["tokens_out"]) == (body["input_tokens"], body["output_tokens"])
+    assert (seen["cost_usd"], seen["attempts"]) == (body["cost_usd"], 1)
+    assert seen["latency_ms"] >= seen["estimation_ms"] == body["latency_ms"]
+
+
+async def test_what_left_the_window_shows_in_the_figures(one_turn, say, model):
+    await say("El presupuesto está cerrado en 30.000 euros.")
+    seen = (await say("Añade un panel.")).json()["observation"]
+
+    assert (seen["turn_index"], seen["messages_in_window"], seen["anchors_count"]) == (2, 2, 1)
+    assert seen["summary_chars"] == len("Resumen de lo anterior.")
+
+
+async def test_a_repeated_conversation_says_which_cache_answered(api, model, redis):
+    async def turn():
+        session_id = (await api.post(URL)).json()["session_id"]
+        answer = await api.post(f"{URL}/{session_id}/estimate", data={"transcript": PADEL})
+        return answer.json()["observation"]
+
+    first, second = await turn(), await turn()
+    assert (first["cache_hit_kind"], second["cache_hit_kind"]) == ("none", "exact")
+    assert (second["tokens_in"], second["attempts"]) == (0, 0)
 
 
 # --- crear una conversación -------------------------------------------------------------

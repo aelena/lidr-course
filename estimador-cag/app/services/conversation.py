@@ -24,8 +24,9 @@ el último efecto. Tras un error el cliente puede enviar el mismo mensaje otra v
 con sus archivos, como si nada hubiera pasado.
 """
 
+import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import replace
 from functools import partial
 from typing import Any
@@ -36,7 +37,7 @@ from app.attachments import PDF, AttachmentError, Upload, read_attachment
 from app.config import get_settings
 from app.guardrails.input import injection_in, screen
 from app.prompts.loader import DEFAULT_VERSION, PROJECT_FACTS, render_estimation_prompt
-from app.schemas.estimation import AttachmentInfo, SessionState, TurnRequest
+from app.schemas.estimation import AttachmentInfo, SessionState, TurnObservation, TurnRequest
 from app.schemas.result import Estimation
 from app.services.aside import ask_aside
 from app.services.critic import audit
@@ -158,6 +159,34 @@ def advance(
     )
 
 
+def observe(
+    after: Session, message: str, result: Mapping[str, Any], cost: float | None, elapsed_ms: int
+) -> TurnObservation:
+    """Un turno en cifras, a partir de la conversación que deja y del resultado del pipeline.
+
+    `cost` y `elapsed_ms` son los del turno entero, con los hechos y el resumen; los del
+    resultado son solo los de la estimación.
+    """
+    attached = sum(len(document.text) for document in after.documents.values())
+    return TurnObservation(
+        turn_index=after.history.total,
+        session_id=after.session_id,
+        enriched_transcript_chars=len(message) + attached,
+        attachments_total_chars=attached,
+        messages_in_window=2 * len(after.history),
+        anchors_count=len(after.history.anchors),
+        summary_chars=len(after.history.summary),
+        tokens_in=result["input_tokens"],
+        tokens_out=result["output_tokens"],
+        cost_usd=cost,
+        latency_ms=elapsed_ms,
+        cache_hit_kind=result["cache"] or "none",
+        last_resolved_tier=after.audience.tier,
+        attempts=result["attempts"],
+        estimation_ms=result["latency_ms"],
+    )
+
+
 # ---------------------------------------------------------------------------
 # Borde impuro
 # ---------------------------------------------------------------------------
@@ -215,7 +244,7 @@ def _turn(
     session_id: str, request: TurnRequest, uploads: Sequence[Upload], version: str
 ) -> Pipeline:
     """Un turno entero: reservar la conversación, responder, aprender y guardar."""
-    limit = get_settings().max_attachments
+    limit, t0 = get_settings().max_attachments, time.perf_counter()
     with sessions.turn(session_id) as session:
         request, in_message = screen(request)
         attached, in_files = _read_all(uploads, limit)
@@ -254,8 +283,13 @@ def _turn(
         after = advance(ahead, request.description, attached, estimation, learnt)
         history, summary_cost = condense(after.history)
         after = sessions.save(replace(after, history=history))
+        spent = total((result["cost_usd"], cost, summary_cost))
+        elapsed = round((time.perf_counter() - t0) * 1000)
+        observation = observe(after, request.description, result, spent, elapsed)
+        log.info("turn_observed", **observation.model_dump(mode="json"))
         return result | {
-            "cost_usd": total((result["cost_usd"], cost, summary_cost)),
+            "cost_usd": spent,
+            "observation": observation,
             "session": state_of(after),
             "memory_updated": learnt is not None,
         }

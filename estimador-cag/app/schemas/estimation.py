@@ -202,6 +202,36 @@ class SessionState(SessionCreated):
     )
 
 
+class TurnObservation(BaseModel):
+    """Un turno en cifras: lo que se envió, lo que costó y lo que queda en la memoria.
+
+    Es el contenido del evento `turn_observed`. Junta en una fila lo que el log reparte
+    entre varios eventos, así que comparar dos magnitudes de un turno no obliga a casarlos.
+    """
+
+    turn_index: int = Field(description="Which turn of the conversation it is, from 1.")
+    session_id: str
+    enriched_transcript_chars: int = Field(
+        description="Characters of the message plus the text of the documents sent with it."
+    )
+    attachments_total_chars: int = Field(
+        description="Characters of the documents alone. All of the conversation: they travel every turn."
+    )
+    messages_in_window: int = Field(description="Messages the next turn will carry, two per turn.")
+    anchors_count: int
+    summary_chars: int
+    tokens_in: int = Field(description="Of the estimation, adding up its attempts.")
+    tokens_out: int
+    cost_usd: float | None = Field(
+        description="Of the whole turn: estimation, facts and summary. Null if a price is unknown."
+    )
+    latency_ms: int = Field(description="Of the whole turn, which is what the client waits.")
+    cache_hit_kind: Literal["none", "exact", "semantic"]
+    last_resolved_tier: Tier
+    attempts: int = Field(description="Times the model was asked for the estimation; 0 from a cache.")
+    estimation_ms: int = Field(description="The part of the latency spent on the estimation.")
+
+
 class TurnOutcome(BaseModel):
     session: SessionState = Field(description="The conversation after this turn.")
     memory_updated: bool = Field(
@@ -210,6 +240,7 @@ class TurnOutcome(BaseModel):
     review: ReviewTrace | None = Field(
         default=None, description="What the critic found in each round. Null without a review."
     )
+    observation: TurnObservation = Field(description="The turn in figures, as logged.")
 
 
 class TurnResponse(EstimationResponse, TurnOutcome):
